@@ -328,7 +328,7 @@ g.Tick(5)
 a2 = c.cueHead.arrow._alpha
 check("folded arrow pulses", a1 is not None and a2 is not None and a1 != a2 and 0.25 <= a2 <= 0.9)
 g.Click(c.cueHead)
-check("arrow opens the full instructions", c.cue._text.endswith("each side counts as one.")
+check("arrow opens the full instructions", "each side counts as one." in c.cue._text.lower() and "Stop if you feel" in c.cue._text
       and c.cue.IsShown(c.cue) and c.cueHead.open is True and c._h > short_h)
 g.Click(c.cueHead)
 check("arrow folds them again", not c.cue.IsShown(c.cue) and c._h == short_h)

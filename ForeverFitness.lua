@@ -42,27 +42,27 @@ local EXERCISES = {
     eat = {
         name = "Push-ups", one = "push-up", when = "Eat or drink",
         icon = "Interface\\Icons\\INV_Misc_Food_15",
-        cue = "Hands a little wider than your shoulders, body in one straight line from head to heels. Lower until your chest nearly touches the floor, then press back up. Too hard? Drop to your knees or push off a table or wall.",
+        cue = "Hands a little wider than your shoulders, body in one straight line from head to heels: squeeze your stomach and glutes so your hips don't sag or pike. Keep your elbows angled back about 45 degrees, not flared out to the sides, and your neck in line with your back. Lower until your chest nearly touches the floor, then press back up. Too hard? Drop to your knees, or push off a wall or a sturdy counter that won't slide.",
     },
     flight = {
         name = "Crunches", one = "crunch", when = "Take a flight path",
         icon = "Interface\\Icons\\Ability_Mount_Gryphon_01",
-        cue = "Lie on your back, knees bent, feet flat, hands crossed on your chest or lightly behind your head. Breathe out and curl your shoulders off the floor with your stomach muscles, not by pulling your neck. Lower slowly.",
+        cue = "Lie on your back, knees bent, feet flat, hands crossed on your chest or fingertips lightly behind your ears. Keep your lower back on the floor and a fist's space between your chin and chest. Breathe out and slowly curl just your head and shoulder blades off the floor using your stomach, never pulling on your neck. Pause, then lower with control. No jerking or swinging up.",
     },
     quest = {
         name = "Squats", one = "squat", when = "Turn in a quest",
         icon = "Interface\\Icons\\INV_Scroll_03",
-        cue = "Stand with feet shoulder-width apart, toes turned out slightly. Push your hips back and bend your knees as if sitting in a chair, chest up and knees following your toes, until your thighs are about level. Drive back up through your heels.",
+        cue = "Stand with feet about shoulder-width apart, toes turned out slightly, whole foot flat on the floor. Push your hips back and bend your knees as if sitting into a chair, chest up, back straight, knees in line with your toes and not caving inward. Go only as low as you can while keeping your heels down and back straight, up to thighs level with the floor. Press up through your whole foot. Need support? Hold a sturdy chair, or sit down to a chair and stand back up.",
     },
     dungeon = {
         name = "Bird dogs", one = "bird dog", when = "Finish a dungeon",
         icon = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
-        cue = "Start on hands and knees, hands under shoulders, knees under hips, back flat. Reach one arm forward and the opposite leg back until both are level with your body, hold for a breath, then bring them back. Switch sides; each side counts as one.",
+        cue = "Start on hands and knees, hands under shoulders, knees under hips, back flat; tighten your stomach as if bracing for a poke. Slowly reach one arm forward and the opposite leg straight back, only as high as your body (no higher), keeping your hips level and your lower back from arching. Hold for a breath, bring them back, then switch. Too wobbly? Move just an arm or just a leg. Each side counts as one.",
     },
     death = {
         name = "Dead bugs", one = "dead bug", when = "Die",
         icon = "Interface\\Icons\\Ability_Rogue_FeignDeath",
-        cue = "Lie on your back, arms pointing at the ceiling, knees bent at 90 degrees above your hips. Press your lower back into the floor. Slowly lower one arm behind your head and the opposite leg toward the floor, then return and switch. Each side counts as one.",
+        cue = "Lie on your back, arms pointing at the ceiling, knees bent at 90 degrees above your hips. Gently flatten your lower back into the floor and keep it there the whole time. Breathe out as you slowly lower one arm behind your head and the opposite leg toward the floor, only as far as your back stays flat, then return and switch. Too hard? Keep the knee bent and just tap your heel to the floor. Each side counts as one.",
     },
 }
 
@@ -778,6 +778,7 @@ local READY_TEX = "Interface\\RaidFrame\\ReadyCheck-Ready"
 local NOT_READY_TEX = "Interface\\RaidFrame\\ReadyCheck-NotReady"
 local SINGLE_W, LIST_W = 420, 470
 local LIST_TOP, LIST_BOTTOM, ROW_GAP = 44, 48, 4
+local SAFETY_NOTE = "\n|cff9a9a9eStop if you feel sharp pain, dizziness or chest pain.|r"
 local CUE_TOP = 84 -- where the instructions start on the single card
 
 -- Height of wrapped text, with a floor for clients that answer 0 before layout.
@@ -1030,7 +1031,7 @@ local function CreateCard()
         SetIcon(self.icon, ex.icon)
         self.title:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
         self.reason:SetText(entry.reason or ex.when)
-        self.cue:SetText(ex.cue)
+        self.cue:SetText(ex.cue .. SAFETY_NOTE)
         local open = self.howOpen[entry.kind] and true or false
         self.cueHead:SetOpen(open)
         if open then
@@ -1058,7 +1059,7 @@ local function CreateCard()
                 SetIcon(row.icon, ex.icon)
                 row.name:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
                 row.reason:SetText(entry.reason or ex.when)
-                row.cue:SetText(ex.cue)
+                row.cue:SetText(ex.cue .. SAFETY_NOTE)
                 local open = self.howOpen[entry.kind] and true or false
                 row.how:SetOpen(open)
                 local h = 40
