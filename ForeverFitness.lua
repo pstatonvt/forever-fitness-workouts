@@ -813,6 +813,51 @@ local function CreateIconButton(parent, texture, color, tooltip)
     return b
 end
 
+-- "HOW TO" with a small down arrow that pulses gently while the instructions
+-- are folded away. Click to open them; click again to fold them up.
+local ARROW_DOWN = "Interface\\Buttons\\Arrow-Down-Up"
+local ARROW_UP = "Interface\\Buttons\\Arrow-Up-Up"
+local function CreateHowToggle(parent, size, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(90, size + 8)
+    b.label = CreateText(b, size, ACCENT)
+    b.label:SetPoint("LEFT", b, "LEFT", 0, 0)
+    b.label:SetText("HOW TO")
+    b.arrow = b:CreateTexture(nil, "ARTWORK")
+    b.arrow:SetSize(size + 4, size + 4)
+    b.arrow:SetPoint("LEFT", b.label, "RIGHT", 4, -2)
+    b.arrow:SetVertexColor(ACCENT[1], ACCENT[2], ACCENT[3])
+    b.pulse = 0
+    function b:SetOpen(open)
+        self.open = open and true or false
+        self.arrow:SetTexture(self.open and ARROW_UP or ARROW_DOWN)
+        self.arrow:SetPoint("LEFT", self.label, "RIGHT", 4, self.open and 1 or -2)
+        self.tooltip = self.open and "Hide the instructions." or "Show how to do it."
+        self.arrow:SetAlpha(self.open and 0.8 or 0.5)
+        self.label:SetAlpha(self.open and 1 or 0.75)
+    end
+    -- A slow fade in and out, only while folded and not hovered.
+    b:SetScript("OnUpdate", function(self, elapsed)
+        if self.open or self.hover then return end
+        self.pulse = (self.pulse + (elapsed or 0)) % 2
+        self.arrow:SetAlpha(0.3 + 0.55 * (0.5 - 0.5 * math.cos(self.pulse * math.pi)))
+    end)
+    b:SetScript("OnEnter", function(self)
+        self.hover = true
+        self.arrow:SetAlpha(1)
+        self.label:SetAlpha(1)
+        ShowTooltip(self, self.tooltip)
+    end)
+    b:SetScript("OnLeave", function(self)
+        self.hover = false
+        self:SetOpen(self.open)
+        GameTooltip:Hide()
+    end)
+    b:SetScript("OnClick", function(self) Safe(function() onClick(self) end) end)
+    b:SetOpen(false)
+    return b
+end
+
 local function StyleGoodButton(b)
     b.restColor = GOOD
     b.hoverColor = GOOD
@@ -864,9 +909,16 @@ local function CreateCard()
     cueLine:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP + 8)
     cueLine:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -CUE_TOP + 8)
     cueLine:SetColorTexture(1, 1, 1, 0.08)
-    f.cueHead = CreateText(single, 10, ACCENT)
-    f.cueHead:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP)
-    f.cueHead:SetText("HOW TO")
+    -- Which exercises have their instructions open. Folded by default;
+    -- forgotten once the card is answered and empty.
+    f.howOpen = {}
+    f.cueHead = CreateHowToggle(single, 10, function()
+        local kind = queue[1] and queue[1].kind
+        if not kind or f.workout then return end
+        f.howOpen[kind] = not f.howOpen[kind]
+        f:Refill()
+    end)
+    f.cueHead:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP + 4)
     f.cue = CreateText(single, 12, TEXT_MAIN)
     f.cue:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP - 16)
     f.cue:SetWidth(SINGLE_W - 32)
@@ -923,8 +975,15 @@ local function CreateCard()
         row.reason:SetPoint("LEFT", row.name, "RIGHT", 8, 0)
         row.reason:SetPoint("RIGHT", row, "RIGHT", -70, 0)
         row.reason:SetWordWrap(false)
+        row.how = CreateHowToggle(row, 9, function()
+            local entry = queue[row.index]
+            if not entry then return end
+            f.howOpen[entry.kind] = not f.howOpen[entry.kind]
+            f:Refill()
+        end)
+        row.how:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -21)
         row.cue = CreateText(row, 11, { 0.80, 0.80, 0.82 })
-        row.cue:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -24)
+        row.cue:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -40)
         row.cue:SetWidth(LIST_W - 16 - 42 - 68)
         row.cue:SetWordWrap(true)
         if row.cue.SetJustifyV then row.cue:SetJustifyV("TOP") end
@@ -972,8 +1031,16 @@ local function CreateCard()
         self.title:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
         self.reason:SetText(entry.reason or ex.when)
         self.cue:SetText(ex.cue)
-        -- Grow to fit the whole instructions: no cut-off text, no scrolling.
-        self:SetSize(SINGLE_W, CUE_TOP + 16 + TextHeight(self.cue, 4) + 14)
+        local open = self.howOpen[entry.kind] and true or false
+        self.cueHead:SetOpen(open)
+        if open then
+            -- Grow to fit the whole instructions: no cut-off text, no scrolling.
+            self.cue:Show()
+            self:SetSize(SINGLE_W, CUE_TOP + 16 + TextHeight(self.cue, 4) + 14)
+        else
+            self.cue:Hide()
+            self:SetSize(SINGLE_W, CUE_TOP + 22)
+        end
     end
 
     function f:FillList()
@@ -992,7 +1059,15 @@ local function CreateCard()
                 row.name:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
                 row.reason:SetText(entry.reason or ex.when)
                 row.cue:SetText(ex.cue)
-                local h = math.max(42, 24 + TextHeight(row.cue, 4) + 8)
+                local open = self.howOpen[entry.kind] and true or false
+                row.how:SetOpen(open)
+                local h = 40
+                if open then
+                    row.cue:Show()
+                    h = 40 + TextHeight(row.cue, 4) + 8
+                else
+                    row.cue:Hide()
+                end
                 row:SetHeight(h)
                 row:ClearAllPoints()
                 row:SetPoint("TOPLEFT", self, "TOPLEFT", 8, -y)
@@ -1022,6 +1097,7 @@ local function CreateCard()
         if didIt then DoneNote(entry) end
         if #queue == 0 then
             self.workout = false
+            self.howOpen = {}
             self:Hide()
         else
             self:Refill()
@@ -1037,6 +1113,7 @@ local function CreateCard()
             reps = reps + entry.reps
         end
         self.workout = false
+        self.howOpen = {}
         self:Hide()
         if didIt and db.chatNote and count > 0 then
             Print(string.format("workout done: %d exercises, +%d reps. Today: %s reps.",

@@ -14,7 +14,7 @@ Real exercise for in-game moments, for **WoW Forever**. Every time you eat, fly,
 
 ## Features
 
-- **A prompt card** with the exercise, why it appeared, and full how-to instructions. The card grows to fit them, so nothing is cut off. Click **Done** when you've done them, or **Skip**.
+- **A prompt card** with the exercise and why it appeared. A softly pulsing **HOW TO** arrow opens full instructions when you want them; the card grows to fit, so nothing is cut off. Click **Done** when you've done them, or **Skip**.
 - **Workouts build themselves.** When several things happen at once (a fight, then a quest turn-in, then a death), they collect into one workout list. Check each exercise off (or skip it) in any order, or use **All done** / **Skip all**. Repeats add up: three quests at once is one row of 30 squats.
 - **Nothing gets lost.** Exercises still waiting survive a `/reload` or logout and come back when you log in.
 - **Waits for combat to end.** Nothing pops up mid-fight; everything that came up during the fight is waiting afterwards.
