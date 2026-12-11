@@ -1,0 +1,7 @@
+package-as: ForeverFitness
+
+ignore:
+  - assets
+  - tests
+  - tools
+  - README.md
