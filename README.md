@@ -1,8 +1,8 @@
-![Forever Fitness](assets/banner.png)
+![Forever Fitness Workouts](assets/banner.png)
 
-# Forever Fitness
+# Forever Fitness Workouts
 
-Real exercise for in-game moments, for **WoW Forever**. Every time you eat, fly, quest, finish a dungeon or die, a small prompt tells you what to do in real life.
+Real exercise for in-game moments, made for **WoW Forever**. In game the addon is called **Forever Fitness**. Every time you eat, fly, quest, finish a dungeon or die, a small prompt tells you what to do in real life.
 
 | When you... | Do |
 |---|---|
@@ -41,7 +41,11 @@ Not medical advice: stop if anything hurts, and set the reps to suit you.
 
 ## Installation
 
-Unzip into `World of Warcraft\_forever_\Interface\AddOns` so you have `AddOns\ForeverFitness\ForeverFitness.toc`, then restart the game.
+Get it from [CurseForge](https://www.curseforge.com/wow/addons/forever-fitness-workouts), or download a release zip and unzip it into `World of Warcraft\_forever_\Interface\AddOns` so you have `AddOns\ForeverFitness\ForeverFitness.toc`, then restart the game.
+
+## Feedback
+
+Bugs and ideas are welcome in [Issues](https://github.com/pstatonvt/forever-fitness-workouts/issues) or the CurseForge comments.
 
 ## Support
 
