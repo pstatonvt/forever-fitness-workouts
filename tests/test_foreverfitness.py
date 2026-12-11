@@ -386,6 +386,115 @@ check("help on unknown command", any("/fitness stats" in line for line in chat(g
 all_errors += errors(g)
 
 # ---------------------------------------------------------------------------
+# 9. Skipped workouts: Skip saves for later, Start skipped batches them.
+def pile(g):
+    return {e.kind: (e.reps, e.counted) for e in lua_list(g.ForeverFitnessCharDB.skipped)}
+
+
+lua, g = session()
+db = g.ForeverFitnessDB
+g.RunSlash("/fitness test eat")
+g.Tick(2)
+answer(g, False)
+check("Skip saves to the pile and counts as skipped", pile(g) == {"eat": (10, 10)} and db.totals.eat.skipped == 10)
+check("first skip says where it went", any("/fitness skipped" in line for line in chat(g)))
+badge = g.ForeverFitnessMinimapButton.badge
+check("minimap badge counts the pile", badge._text == "1")
+g.RunSlash("/fitness test quest")
+g.Tick(2)
+answer(g, False)
+g.RunSlash("/fitness test eat")
+g.Tick(2)
+answer(g, False)
+check("same exercise adds up in the pile", pile(g) == {"eat": (20, 20), "quest": (10, 10)} and badge._text == "2")
+check("only one skip hint per session", sum("/fitness skipped" in line for line in chat(g)) == 1)
+
+g.RunSlash("/fitness")
+opts = g.ForeverFitnessOptions
+check("window shows the pile", "2 exercises, 30 reps" in opts.skippedText._text
+      and opts.startSkippedButton.IsEnabled(opts.startSkippedButton))
+g.Click(opts.startSkippedButton)
+g.Tick(2)
+c = card(g)
+check("Start skipped workouts: one workout list", card_shown(g) and c.workout is True
+      and c.rows[1].IsShown(c.rows[1]) and c.rows[2].IsShown(c.rows[2]) and not pile(g) and badge._text == "")
+check("button greys out when the pile is empty", not opts.startSkippedButton.IsEnabled(opts.startSkippedButton)
+      and "Nothing skipped" in opts.skippedText._text)
+eat_row = 1 if c.rows[1].name._text == "20 PUSH-UPS" else 2
+g.Click(c.rows[eat_row].done)
+check("done later: skipped moves to done", db.totals.eat.done == 20 and db.totals.eat.skipped == 0
+      and g.ForeverFitnessCharDB.totals.eat.skipped == 0)
+g.Click(c.rows[1].skip)
+check("skipped again: back in the pile, not counted twice", pile(g) == {"quest": (10, 10)}
+      and db.totals.quest.skipped == 10 and not card_shown(g))
+g.RunSlash("/fitness skipped")
+g.Tick(2)
+check("one skipped exercise still shows as a workout", card_shown(g) and card(g).workout is True)
+g.Click(card(g).allDoneButton)
+check("All done clears the skips", db.totals.quest.done == 10 and db.totals.quest.skipped == 0 and not pile(g))
+g.RunSlash("/fitness skipped")
+check("nothing skipped: says so", any("no skipped workouts" in line for line in chat(g)))
+
+g.RunSlash("/fitness test death")
+g.Tick(2)
+answer(g, False)
+g.Click(g.FindButton("Clear"))
+check("Clear needs a second click", pile(g) == {"death": (10, 10)})
+g.Click(g.FindButton("Sure?"))
+check("Clear lets them go, still counted as skipped", not pile(g) and db.totals.death.skipped == 10)
+
+# Dungeons: prompts go straight to the pile, said once, summed up on the way out.
+g.RunSlash("/fitness test flight")
+g.Tick(2)
+check("a prompt is up before zoning in", card_shown(g))
+g.Zone("The Deadmines", "party", 36)
+g.Tick(40)  # past the loading-screen quiet time
+check("zoning in moves it to the pile", not card_shown(g) and pile(g) == {"flight": (10, 10)})
+g.Fire("QUEST_TURNED_IN", 100, 0, 0)
+g.Die()
+g.Fire("PLAYER_DEAD")
+g.Tick(40)
+check("in a dungeon: no popup, saved to the pile", not card_shown(g)
+      and pile(g) == {"flight": (10, 10), "quest": (10, 10), "death": (10, 10)})
+check("dungeon note said once", sum("in a dungeon" in line for line in chat(g)) == 1)
+g.Revive()
+lua.execute("NOW = NOW + 15 * 60")
+g.Zone(None, "none", None)
+g.Tick(40)
+check("leaving: bird dogs still pop up", card_title(g) == "10 BIRD DOGS")
+check("leaving: says what's saved", any("out of the dungeon: 3 exercises, 30 reps" in line for line in chat(g)))
+answer(g)
+
+db.holdInDungeons = False
+g.Zone("The Deadmines", "party", 36)
+g.Tick(40)
+g.Fire("QUEST_TURNED_IN", 101, 0, 0)
+g.Tick(5)
+check("setting off: prompts show inside", card_title(g) == "10 SQUATS")
+answer(g)
+g.Zone(None, "none", None)
+db.holdInDungeons = True
+g.Tick(40)
+
+saved = g.SaveVariables()
+all_errors += errors(g)
+lua4, g4 = session(saved)
+g4.Fire("PLAYER_ENTERING_WORLD", True, False)
+g4.Tick(80)
+check("pile survives logout", pile(g4) == {"flight": (10, 10), "quest": (10, 10), "death": (10, 10)})
+check("login reminds you of the pile", any("in your skipped workouts" in line for line in chat(g4)))
+g4.RunSlash("/fitness skipped")
+g4.Tick(2)
+g4.Click(g4.ForeverFitnessPrompt.allDoneButton)
+check("done after a reload: skips cleared", g4.ForeverFitnessDB.totals.death.skipped == 10
+      and g4.ForeverFitnessDB.totals.flight.skipped == 0 and not pile(g4))
+all_errors += errors(g4)
+
+lua5, g5 = session('ForeverFitnessCharDB = { skipped = { { kind = "eat", reps = 9999, counted = -3 }, { kind = "nope", reps = 5 }, "x" } }')
+check("junk pile repaired", pile(g5) == {"eat": (500, 0)})
+all_errors += errors(g5)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)

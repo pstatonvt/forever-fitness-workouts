@@ -84,16 +84,22 @@ local DEFAULTS = {
     chatNote = true,
     showMinimap = true,
     minimapAngle = 200,
+    holdInDungeons = true, -- inside dungeons, raids and battlegrounds, prompts go to the skipped pile
 }
-local BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap" }
+local BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons" }
 local LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 } }
 local REPS_MIN, REPS_MAX, REPS_DEFAULT = 1, 100, 10
 local QUEUE_MAX_REPS = 500
 local DAYS_KEPT = 400 -- days of history (week chart, today, this week)
--- Per character: ForeverFitnessCharDB = { paused, totals, run, hinted, queue }
+-- Per character: ForeverFitnessCharDB = { paused, totals, run, hinted, queue, skipped }
 
 local db, charDB
-local queue = {} -- waiting exercises: { kind, reps, events, reason }; saved per character
+-- Waiting exercises: { kind, reps, events, reason, counted }; saved per character.
+-- counted = reps already added to the "skipped" totals (they came from the pile).
+local queue = {}
+-- The skipped pile: exercises put off for later, same shape. Done later, they move
+-- from "skipped" to "done" in the totals.
+local pile = {}
 
 local function IsNumber(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -182,26 +188,33 @@ local function SanitizeDB(d)
     d.optionsPosition = SanitizePosition(d.optionsPosition)
 end
 
-local function SanitizeCharDB(c)
-    if type(c.paused) ~= "boolean" then c.paused = false end
-    if type(c.hinted) ~= "boolean" then c.hinted = nil end
-    c.totals = SanitizeTotals(c.totals)
-    -- Waiting exercises survive /reload and logout: valid kinds only, one entry each.
+-- Waiting exercises survive /reload and logout: valid kinds only, one entry each.
+local function SanitizeQueue(list)
     local q, seen = {}, {}
-    if type(c.queue) == "table" then
-        for _, e in ipairs(c.queue) do
+    if type(list) == "table" then
+        for _, e in ipairs(list) do
             if type(e) == "table" and EXERCISES[e.kind] and not seen[e.kind] and IsNumber(e.reps) then
                 seen[e.kind] = true
+                local reps = Clamp(math.floor(e.reps), 1, QUEUE_MAX_REPS)
                 q[#q + 1] = {
                     kind = e.kind,
-                    reps = Clamp(math.floor(e.reps), 1, QUEUE_MAX_REPS),
+                    reps = reps,
                     events = IsNumber(e.events) and math.max(1, math.floor(e.events)) or 1,
                     reason = type(e.reason) == "string" and e.reason:sub(1, 120) or nil,
+                    counted = IsNumber(e.counted) and Clamp(math.floor(e.counted), 0, reps) or 0,
                 }
             end
         end
     end
-    c.queue = q
+    return q
+end
+
+local function SanitizeCharDB(c)
+    if type(c.paused) ~= "boolean" then c.paused = false end
+    if type(c.hinted) ~= "boolean" then c.hinted = nil end
+    c.totals = SanitizeTotals(c.totals)
+    c.queue = SanitizeQueue(c.queue)
+    c.skipped = SanitizeQueue(c.skipped)
     local r = c.run
     if type(r) ~= "table" or not IsNumber(r.enteredAt) or type(r.kind) ~= "string" then
         c.run = nil
@@ -224,6 +237,7 @@ local function LoadSaved()
     charDB = ForeverFitnessCharDB
     SanitizeCharDB(charDB)
     queue = charDB.queue
+    pile = charDB.skipped
 end
 
 -------------------------------------------------------------------------------
@@ -675,6 +689,7 @@ end
 -- Tally
 -------------------------------------------------------------------------------
 local RefreshOptions -- defined under Options window
+local UpdateMinimapButton -- defined under Minimap button
 
 local DAY = 86400
 
@@ -743,6 +758,64 @@ local function Record(kind, reps, done)
         db.since = db.since or key
     end
     if RefreshOptions then RefreshOptions() end
+end
+
+-- Reps that were counted as skipped and then done after all.
+local function Unskip(kind, reps)
+    if reps <= 0 then return end
+    db.totals[kind].skipped = math.max(0, db.totals[kind].skipped - reps)
+    charDB.totals[kind].skipped = math.max(0, charDB.totals[kind].skipped - reps)
+end
+
+-- Adds an exercise to a list (queue or pile), merging with the same exercise.
+local function MergeInto(list, kind, reps, events, reason, counted)
+    for _, e in ipairs(list) do
+        if e.kind == kind then
+            local total = e.reps + reps
+            e.reps = math.min(QUEUE_MAX_REPS, total)
+            e.counted = math.min(e.reps, (e.counted or 0) + counted)
+            e.events = e.events + events
+            e.reason = reason
+            return e
+        end
+    end
+    local e = { kind = kind, reps = math.min(QUEUE_MAX_REPS, reps), events = events, reason = reason }
+    e.counted = math.min(e.reps, counted)
+    list[#list + 1] = e
+    return e
+end
+
+local function PileReps()
+    local n = 0
+    for _, e in ipairs(pile) do n = n + e.reps end
+    return n
+end
+
+-- "3 exercises, 40 reps"
+local function PileSummary()
+    local n = #pile
+    return n .. (n == 1 and " exercise, " or " exercises, ") .. FormatNumber(PileReps()) .. " reps"
+end
+
+-- Puts an exercise on the skipped pile. Reps not yet counted as skipped are
+-- counted now, so the "Skipped" total always matches what you put off.
+local function AddToPile(entry)
+    local fresh = entry.reps - (entry.counted or 0)
+    if fresh > 0 then Record(entry.kind, fresh, false) end
+    local events = entry.events or 1
+    local merged = MergeInto(pile, entry.kind, entry.reps, events, nil, entry.reps)
+    merged.reason = merged.events == 1 and (entry.reason or EXERCISES[entry.kind].when)
+        or string.format("Saved from earlier: %d prompts.", merged.events)
+    if UpdateMinimapButton then UpdateMinimapButton() end
+    if RefreshOptions then RefreshOptions() end
+end
+
+-- Once a session, after a skip: where skipped exercises go.
+local skipHinted = false
+local function SkipHint()
+    if skipHinted then return end
+    skipHinted = true
+    Print("saved to your skipped workouts. When you're ready, click the minimap button and Start skipped workouts, or type /fitness skipped.")
 end
 
 -- "Dec 11, 2026" from "2026-12-11".
@@ -934,7 +1007,7 @@ local function CreateCard()
     local skip = CreateFlatButton(single, "Skip", 70, 22)
     skip:SetPoint("TOP", done, "BOTTOM", 0, -6)
     skip.hoverColor = DANGER
-    skip.tooltip = "Not this time. Counted as skipped."
+    skip.tooltip = "Not now. Saved to your skipped workouts to do later\n(counted as skipped until you do them)."
     f.skipButton = skip
 
     -- While it's being moved, either button just finishes the move.
@@ -988,7 +1061,7 @@ local function CreateCard()
         row.cue:SetWidth(LIST_W - 16 - 42 - 68)
         row.cue:SetWordWrap(true)
         if row.cue.SetJustifyV then row.cue:SetJustifyV("TOP") end
-        row.skip = CreateIconButton(row, NOT_READY_TEX, DANGER, "Skip this one (counted as skipped).")
+        row.skip = CreateIconButton(row, NOT_READY_TEX, DANGER, "Not now: save it to your skipped workouts for later.")
         row.skip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -6)
         row.done = CreateIconButton(row, READY_TEX, GOOD, "Done! Check it off.")
         row.done:SetPoint("RIGHT", row.skip, "LEFT", -4, 0)
@@ -1007,7 +1080,7 @@ local function CreateCard()
     local skipAll = CreateFlatButton(list, "Skip all", 80, 24)
     skipAll:SetPoint("LEFT", allDone, "RIGHT", 8, 0)
     skipAll.hoverColor = DANGER
-    skipAll.tooltip = "Not now. Everything left is counted as skipped."
+    skipAll.tooltip = "Not now. Everything left goes to your skipped workouts for later."
     skipAll:SetScript("OnClick", function() Safe(function() f:AnswerAll(false) end) end)
     f.skipAllButton = skipAll
     local hint = CreateText(list, 10, TEXT_DIM, "RIGHT")
@@ -1094,8 +1167,14 @@ local function CreateCard()
     function f:Answer(index, didIt)
         local entry = table.remove(queue, index or 1)
         if not entry then return end
-        Record(entry.kind, entry.reps, didIt)
-        if didIt then DoneNote(entry) end
+        if didIt then
+            Record(entry.kind, entry.reps, true)
+            Unskip(entry.kind, entry.counted or 0)
+            DoneNote(entry)
+        else
+            AddToPile(entry)
+            SkipHint()
+        end
         if #queue == 0 then
             self.workout = false
             self.howOpen = {}
@@ -1110,9 +1189,15 @@ local function CreateCard()
         local reps, count = 0, #queue
         while #queue > 0 do
             local entry = table.remove(queue, 1)
-            Record(entry.kind, entry.reps, didIt)
+            if didIt then
+                Record(entry.kind, entry.reps, true)
+                Unskip(entry.kind, entry.counted or 0)
+            else
+                AddToPile(entry)
+            end
             reps = reps + entry.reps
         end
+        if not didIt and count > 0 then SkipHint() end
         self.workout = false
         self.howOpen = {}
         self:Hide()
@@ -1163,6 +1248,39 @@ local function Enqueue(kind, reason, plural)
     ShowNext()
 end
 
+-- Moves the whole skipped pile into the workout, to do in one go.
+local function StartSkipped()
+    if #pile == 0 then
+        Print("no skipped workouts. Nice!")
+        return false
+    end
+    if cardMoving then SetCardMoving(false) end
+    local n, reps = #pile, PileReps()
+    while #pile > 0 do
+        local e = table.remove(pile, 1)
+        MergeInto(queue, e.kind, e.reps, e.events, e.reason, e.reps)
+    end
+    ShowNext()
+    -- Always the workout list, even for one exercise. (Hidden in combat: it
+    -- comes back after the fight.)
+    if card and #queue > 0 and card:IsShown() then card:FillList() end
+    if db.hideInCombat and InCombat() then
+        Print(string.format("%d skipped exercises (%s reps) will show after this fight.", n, FormatNumber(reps)))
+    end
+    if UpdateMinimapButton then UpdateMinimapButton() end
+    if RefreshOptions then RefreshOptions() end
+    return true
+end
+
+-- Forgets the skipped pile. Those reps stay counted as skipped.
+local function ClearSkipped()
+    local n = #pile
+    for i = n, 1, -1 do pile[i] = nil end
+    if UpdateMinimapButton then UpdateMinimapButton() end
+    if RefreshOptions then RefreshOptions() end
+    return n
+end
+
 SetCardMoving = function(on)
     if not card then card = CreateCard() end
     cardMoving = on and true or false
@@ -1192,11 +1310,60 @@ local function Allowed(kind, ignoreQuiet)
     return true
 end
 
+-- Inside a dungeon, raid, battleground or arena (with the setting on), prompts
+-- skip the popup and go straight to the skipped pile, to do all at the end.
+local function HoldHere()
+    if not db.holdInDungeons then return false end
+    local _, kind = InstanceNow()
+    return kind ~= nil and kind ~= "none"
+end
+
+local heldThisVisit = 0 -- prompts saved for later since entering
+local wasHeld = false
+
+local function HoldNote()
+    if heldThisVisit > 0 then return end
+    Print("in a dungeon, so prompts are saved to your skipped workouts. Do them all when you're out.")
+end
+
 local function Fire(kind, reason, plural, ignoreQuiet)
     if not Allowed(kind, ignoreQuiet) then return false end
     lastFired[kind] = Now()
+    if HoldHere() then
+        HoldNote()
+        heldThisVisit = heldThisVisit + 1
+        AddToPile({ kind = kind, reps = db.exercises[kind].reps, events = 1, reason = reason, counted = 0 })
+        return true
+    end
     Enqueue(kind, reason, plural)
     return true
+end
+
+-- Going in: anything waiting goes to the pile too, so no card sits on screen
+-- through the run. Coming out: say what's saved.
+local function UpdateHold()
+    local held = HoldHere()
+    if held and not wasHeld then
+        heldThisVisit = 0
+        if #queue > 0 and not cardMoving then
+            HoldNote()
+            while #queue > 0 do
+                AddToPile(table.remove(queue, 1))
+                heldThisVisit = heldThisVisit + 1
+            end
+            ShowNext()
+        end
+    elseif wasHeld and not held and heldThisVisit > 0 and #pile > 0 then
+        local text = string.format("out of the dungeon: %s saved in your skipped workouts. " ..
+            "Ready? Click the minimap button and Start skipped workouts, or type /fitness skipped.", PileSummary())
+        if C_Timer and C_Timer.After then
+            C_Timer.After(2, function() Print(text) end)
+        else
+            Print(text)
+        end
+        heldThisVisit = 0
+    end
+    wasHeld = held
 end
 
 local function OnStartedEating()
@@ -1303,13 +1470,13 @@ end
 -- Options window
 -------------------------------------------------------------------------------
 local options
-local UpdateMinimapButton -- defined under Minimap button
 
 local function StatusText()
     if charDB.paused then return "|cff8f8f99Paused on this character.|r Nothing new is prompted." end
     local n = #queue
     return "|cff52dc6bActive.|r Today: " .. FormatNumber(TodayDone()) .. " reps" ..
-        (n > 0 and ("   ·   " .. n .. " waiting") or "")
+        (n > 0 and ("   ·   " .. n .. " waiting") or "") ..
+        (#pile > 0 and ("   ·   " .. #pile .. " skipped") or "")
 end
 
 local function SetPaused(on)
@@ -1326,7 +1493,7 @@ local BAR_MAX = 58 -- pixels for the best day of the week
 local function CreateOptions()
     local version = GetVersion()
     local W = 600
-    local f = CreateWindow("ForeverFitnessOptions", W, 640, "optionsPosition", 20,
+    local f = CreateWindow("ForeverFitnessOptions", W, 690, "optionsPosition", 20,
         "Options" .. (version and ("   v" .. version) or ""))
     local controls = {}
     local function Track(c) controls[#controls + 1] = c; return c end
@@ -1350,14 +1517,70 @@ local function CreateOptions()
     f.status:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -48)
 
     ---------------------------------------------------------------------------
+    -- Skipped workouts: everything put off, done in one go
+    ---------------------------------------------------------------------------
+    CreateSectionHeader(f, "Skipped workouts", -78)
+    local startSkipped = CreateFlatButton(f, "Start skipped workouts", 170, 24)
+    startSkipped:SetPoint("TOPRIGHT", f, "TOPRIGHT", -84, -94)
+    StyleGoodButton(startSkipped)
+    startSkipped.tooltip = "Ready to move? Brings up every skipped exercise as one workout.\nCheck them off in any order; done ones move from skipped to done in your totals."
+    startSkipped:SetScript("OnClick", function() Safe(StartSkipped) end)
+    f.startSkippedButton = startSkipped
+    local clearSkipped = CreateFlatButton(f, "Clear", 60, 24)
+    clearSkipped:SetPoint("LEFT", startSkipped, "RIGHT", 8, 0)
+    clearSkipped.hoverColor = DANGER
+    clearSkipped.tooltip = "Let them go. They stay counted as skipped.\nClick twice to confirm."
+    local function DisarmClear()
+        clearSkipped.armed = nil
+        clearSkipped.label:SetText("Clear")
+    end
+    clearSkipped:SetScript("OnClick", function(self)
+        if #pile == 0 then return end
+        if not self.armed then
+            self.armed = true
+            self.label:SetText("Sure?")
+            if C_Timer and C_Timer.After then C_Timer.After(4, DisarmClear) end
+            return
+        end
+        DisarmClear()
+        local n = ClearSkipped()
+        Print(n .. " skipped exercise(s) cleared.")
+    end)
+    f.clearSkippedButton = clearSkipped
+    f.skippedText = CreateText(f, 12, TEXT_MAIN)
+    f.skippedText:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -100)
+    f.skippedText:SetPoint("RIGHT", startSkipped, "LEFT", -12, 0)
+    f.skippedText:SetWordWrap(false)
+    -- Hover the line for what's in the pile.
+    local skippedHover = CreateFrame("Frame", nil, f)
+    skippedHover:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -94)
+    skippedHover:SetPoint("BOTTOMRIGHT", startSkipped, "BOTTOMLEFT", -12, 0)
+    skippedHover:EnableMouse(true)
+    skippedHover:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Skipped workouts", ACCENT[1], ACCENT[2], ACCENT[3])
+        if #pile == 0 then
+            GameTooltip:AddLine("Nothing waiting.", 1, 1, 1)
+        end
+        for _, e in ipairs(pile) do
+            GameTooltip:AddDoubleLine(EXERCISES[e.kind].name, FormatNumber(e.reps), 1, 1, 1, 1, 1, 1)
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Skip a prompt and it waits here. In dungeons, prompts come here on their own.",
+            TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], true)
+        GameTooltip:Show()
+    end)
+    skippedHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    ---------------------------------------------------------------------------
     -- Exercises: on/off, reps, and today / this week / lifetime
     ---------------------------------------------------------------------------
-    CreateSectionHeader(f, "Exercises", -78)
+    CreateSectionHeader(f, "Exercises", -128)
     local COL = { name = 16, when = 150, reps = 266, today = 350, week = 414, life = 494 }
     local NUM_W = { today = 56, week = 70, life = 90 }
     local function ColHead(text, x, justify, w)
         local fs = CreateText(f, 10, TEXT_DIM, justify)
-        fs:SetPoint("TOPLEFT", f, "TOPLEFT", x, -96)
+        fs:SetPoint("TOPLEFT", f, "TOPLEFT", x, -146)
         if w then fs:SetWidth(w) end
         fs:SetText(text)
     end
@@ -1379,7 +1602,7 @@ local function CreateOptions()
     local ROW = 28
     for i, kind in ipairs(KINDS) do
         local ex = EXERCISES[kind]
-        local y = -112 - (i - 1) * ROW
+        local y = -162 - (i - 1) * ROW
         if i % 2 == 1 then
             local bg = f:CreateTexture(nil, "BACKGROUND", nil, -6)
             bg:SetPoint("TOPLEFT", f, "TOPLEFT", 10, y)
@@ -1430,7 +1653,7 @@ local function CreateOptions()
     end
 
     -- Totals row
-    local totalY = -112 - #KINDS * ROW - 2
+    local totalY = -162 - #KINDS * ROW - 2
     local sep = f:CreateTexture(nil, "ARTWORK")
     sep:SetHeight(1)
     sep:SetPoint("TOPLEFT", f, "TOPLEFT", COL.today, totalY + 2)
@@ -1448,8 +1671,8 @@ local function CreateOptions()
     ---------------------------------------------------------------------------
     -- This week: one bar per day, Monday to Sunday
     ---------------------------------------------------------------------------
-    CreateSectionHeader(f, "This week", -296)
-    local base = -392 -- bottom of the bars
+    CreateSectionHeader(f, "This week", -346)
+    local base = -442 -- bottom of the bars
     local colW = (W - 32) / 7
     f.bars = {}
     for i = 1, 7 do
@@ -1475,34 +1698,36 @@ local function CreateOptions()
     ---------------------------------------------------------------------------
     -- Settings: rules on the left, the prompt on the right
     ---------------------------------------------------------------------------
-    CreateSectionHeader(f, "Settings", -440)
+    CreateSectionHeader(f, "Settings", -490)
     local eatCd = CreateSlider(f, "Push-ups at most every", 0, 30, 1,
         function(v) return v == 0 and "every time" or (v .. " min") end,
         function() return db.eatCooldown end, function(v) db.eatCooldown = v end,
         "Casters drink after nearly every fight. This limits push-up prompts to one per this many minutes.\nSet to 0 for every time you eat or drink.")
-    eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -460)
+    eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -510)
     eatCd:SetWidth(250)
     Track(eatCd)
     local minutes = CreateSlider(f, "A dungeon counts after", 1, 60, 1, function(v) return v .. " min" end,
         function() return db.dungeonMinutes end, function(v) db.dungeonMinutes = v end,
         "Bird dogs come when you leave a dungeon alive, if you killed a boss there or stayed at least this long.\nDying and running back in doesn't end the run.")
-    minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -504)
+    minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -554)
     minutes:SetWidth(250)
     Track(minutes)
-    DbCheck("Raids count as dungeons", "raidsCount", 16, -548,
+    DbCheck("Raids count as dungeons", "raidsCount", 16, -598,
         "Leaving a raid gives bird dogs too, by the same rule as dungeons.")
 
-    DbCheck("Sound", "playSound", 316, -460, "Play the ready-check sound when a prompt appears.")
-    DbCheck("Chat line when done", "chatNote", 316, -482,
+    DbCheck("Sound", "playSound", 316, -510, "Play the ready-check sound when a prompt appears.")
+    DbCheck("Chat line when done", "chatNote", 316, -532,
         "After you check an exercise off, print your new totals in chat (only you see it).")
-    DbCheck("Wait until combat ends", "hideInCombat", 316, -504,
+    DbCheck("Wait until combat ends", "hideInCombat", 316, -554,
         "Hide the prompt during combat and bring it back, with everything that came up, when the fight is over.")
-    DbCheck("Minimap button", "showMinimap", 316, -526,
+    DbCheck("Minimap button", "showMinimap", 316, -576,
         "Show the Forever Fitness button on the minimap.\nYou can also type /fitness minimap.",
         function() UpdateMinimapButton() end)
+    DbCheck("Save prompts in dungeons", "holdInDungeons", 316, -598,
+        "Inside dungeons, raids and battlegrounds, prompts don't pop up: they go to your skipped workouts.\nWhen you're out, do them all at once with Start skipped workouts.")
 
     local move = CreateFlatButton(f, "Move prompt", 104, 22)
-    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -580)
+    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -630)
     move.tooltip = "Show the prompt so you can drag it where you want it."
     move:SetScript("OnClick", function() SetCardMoving(not cardMoving) end)
     f.moveButton = move
@@ -1515,7 +1740,7 @@ local function CreateOptions()
     testWorkout.tooltip = "Show a sample workout with three exercises waiting."
     testWorkout:SetScript("OnClick", function() SlashCmdList.FOREVERFITNESS("test workout") end)
     local reset = CreateFlatButton(f, "Reset totals", 104, 22)
-    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -580)
+    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -630)
     reset.hoverColor = DANGER
     reset.tooltip = "Set every total and the week history back to zero, for all characters.\nClick twice to confirm."
     local function Disarm()
@@ -1547,6 +1772,13 @@ local function CreateOptions()
 
     function f:Refresh()
         self.status:SetText(StatusText())
+        local hasPile = #pile > 0
+        self.skippedText:SetText(hasPile and ("|cffff7d0a" .. PileSummary() .. "|r saved for later.")
+            or "|cff8f8f99Nothing skipped. Skip a prompt and it waits here.|r")
+        self.startSkippedButton:SetEnabled(hasPile)
+        self.startSkippedButton:SetAlpha(hasPile and 1 or 0.45)
+        self.clearSkippedButton:SetEnabled(hasPile)
+        self.clearSkippedButton:SetAlpha(hasPile and 1 or 0.45)
         self.moveButton.label:SetText(cardMoving and "Done" or "Move prompt")
         for _, kind in ipairs(KINDS) do
             local r = self.rows[kind]
@@ -1672,6 +1904,11 @@ local function CreateMinimapButton()
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
     border:SetSize(53, 53)
     border:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+    -- How many skipped exercises are waiting, in the corner.
+    b.badge = b:CreateFontString(nil, "OVERLAY")
+    b.badge:SetFont(FONT, 10, "OUTLINE")
+    b.badge:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
+    b.badge:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -4, 5)
 
     b:SetScript("OnClick", function(_, button)
         if button == "RightButton" then SetPaused(not charDB.paused) else ToggleOptions() end
@@ -1692,6 +1929,14 @@ local function CreateMinimapButton()
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine(ADDON_TITLE, ACCENT[1], ACCENT[2], ACCENT[3])
         GameTooltip:AddLine(StatusText(), 1, 1, 1, true)
+        if #pile > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Skipped workouts: " .. PileSummary(), ACCENT[1], ACCENT[2], ACCENT[3])
+            for _, e in ipairs(pile) do
+                GameTooltip:AddDoubleLine("  " .. EXERCISES[e.kind].name, FormatNumber(e.reps), 1, 1, 1, 1, 1, 1)
+            end
+            GameTooltip:AddLine("Open the window and click Start skipped workouts.", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], true)
+        end
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Left-click: options and totals", 1, 1, 1)
         GameTooltip:AddLine("Right-click: " .. (charDB.paused and "resume" or "pause") .. " on this character", 1, 1, 1)
@@ -1707,6 +1952,7 @@ UpdateMinimapButton = function()
     local icon = minimapButton.icon
     if icon.SetDesaturated then icon:SetDesaturated(charDB.paused) end
     icon:SetAlpha(charDB.paused and 0.6 or 1)
+    minimapButton.badge:SetText(#pile > 0 and tostring(#pile) or "")
     if db.showMinimap then
         PositionMinimapButton()
         minimapButton:Show()
@@ -1745,7 +1991,9 @@ local function PrintHelp()
     print("  /fitness on | off - resume or pause on this character")
     print("  /fitness test [eat | flight | quest | dungeon | death] - show a sample prompt")
     print("  /fitness test workout - show a sample workout (several exercises waiting)")
+    print("  /fitness skipped - do all your skipped workouts now, as one workout")
     print("  /fitness clear - drop every waiting prompt (not counted)")
+    print("  /fitness clear skipped - let your skipped workouts go (they stay counted as skipped)")
     print("  /fitness minimap - show or hide the minimap button")
     print("  /fitness reset - reset window and prompt positions")
 end
@@ -1776,6 +2024,11 @@ SlashCmdList.FOREVERFITNESS = function(msg)
     elseif cmd == "test" then
         local kind = TEST_ALIASES[arg] or KINDS[math.random(#KINDS)]
         Enqueue(kind, "Test: " .. string.lower(EXERCISES[kind].when), "Test: %d waiting.")
+    elseif cmd == "skipped" or cmd == "catchup" or cmd == "ready" or cmd == "start" then
+        StartSkipped()
+    elseif cmd == "clear" and arg == "skipped" then
+        local n = ClearSkipped()
+        Print(n == 0 and "no skipped workouts to clear." or (n .. " skipped exercise(s) cleared."))
     elseif cmd == "clear" then
         local n = #queue
         for i = n, 1, -1 do queue[i] = nil end
@@ -1832,6 +2085,13 @@ local handlers = {
         pauseUntil = Now() + 3
         Baseline()
         CheckInstance()
+        UpdateHold()
+        if isLogin and #pile > 0 and C_Timer and C_Timer.After then
+            C_Timer.After(6, function()
+                if #pile == 0 then return end
+                Print("you have " .. PileSummary() .. " in your skipped workouts. /fitness skipped when you're ready.")
+            end)
+        end
         -- Exercises still waiting from before a /reload or logout come back.
         if (isLogin or isReload) and #queue > 0 and C_Timer and C_Timer.After then
             C_Timer.After(4, function()
@@ -1849,7 +2109,10 @@ local handlers = {
             end
         end
     end,
-    ZONE_CHANGED_NEW_AREA = function() CheckInstance() end,
+    ZONE_CHANGED_NEW_AREA = function()
+        CheckInstance()
+        UpdateHold()
+    end,
     PLAYER_DEAD = function() OnDied() end,
     PLAYER_ALIVE = function() CheckInstance() end,
     PLAYER_UNGHOST = function() CheckInstance() end,
