@@ -609,6 +609,38 @@ check("back to the week view", db.activityView == "week" and opts.weekView.IsSho
 all_errors += errors(g)
 
 # ---------------------------------------------------------------------------
+# 11. The prompt drags any time, remembers where it goes, and resets.
+lua, g = session()
+db = g.ForeverFitnessDB
+g.RunSlash("/fitness test eat")
+g.Tick(2)
+c = card(g)
+check("starts at the top middle", db.promptPosition is None and c._points[1][1] == "TOP")
+g.Drag(c)
+check("drag the prompt (no move mode): position saved", db.promptPosition is not None
+      and db.promptPosition[1] == "TOPLEFT" and c._points[1][1] == "TOPLEFT")
+answer(g)
+g.RunSlash("/fitness test workout")
+g.Tick(2)
+check("next prompt shows where you left it", card(g)._points[1][1] == "TOPLEFT")
+db.promptPosition = None
+g.Drag(card(g).rows[1])
+check("dragging a workout row moves the prompt too", db.promptPosition is not None)
+g.Click(card(g).allDoneButton)
+saved = g.SaveVariables()
+all_errors += errors(g)
+lua6, g6 = session(saved)
+g6.RunSlash("/fitness test quest")
+g6.Tick(2)
+c6 = g6.ForeverFitnessPrompt
+check("remembered after a reload", g6.ForeverFitnessDB.promptPosition is not None and c6._points[1][1] == "TOPLEFT")
+g6.RunSlash("/fitness")
+g6.Click(g6.FindButton("Reset position"))
+check("Reset position button: back to the top middle", g6.ForeverFitnessDB.promptPosition is None
+      and c6._points[1][1] == "TOP" and any("prompt position reset" in l for l in chat(g6)))
+all_errors += errors(g6)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)

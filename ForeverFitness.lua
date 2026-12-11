@@ -1086,6 +1086,10 @@ local function CreateCard()
         local row = CreateFrame("Frame", nil, list)
         row:SetWidth(LIST_W - 16)
         row:EnableMouse(true)
+        -- Dragging a row moves the whole prompt.
+        row:RegisterForDrag("LeftButton")
+        row:SetScript("OnDragStart", function() f:StartMoving() end)
+        row:SetScript("OnDragStop", function() f:GetScript("OnDragStop")(f) end)
         local bg = row:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints(row)
         SetTexColor(bg, ROW_BG)
@@ -1138,7 +1142,9 @@ local function CreateCard()
 
     ---------------------------------------------------------------------------
     f:RegisterForDrag("LeftButton")
-    f:SetScript("OnDragStart", function(self) if cardMoving then self:StartMoving() end end)
+    -- Drag it anywhere, any time (grab it away from the buttons). Where you
+    -- leave it is saved and it comes back there every time.
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         SaveFramePosition(self, "promptPosition")
@@ -1722,6 +1728,12 @@ local function DayTooltip(owner, key, hint)
     GameTooltip:Show()
 end
 
+local function ResetPromptPosition()
+    db.promptPosition = nil
+    if card then ApplyFramePosition(card, "promptPosition", "TOP", 0, -150) end
+    Print("prompt position reset.")
+end
+
 local function CreateOptions()
     local version = GetVersion()
     local W = 600
@@ -2066,7 +2078,7 @@ local function CreateOptions()
 
     local move = CreateFlatButton(f, "Move prompt", 104, 22)
     move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -630)
-    move.tooltip = "Show the prompt so you can drag it where you want it."
+    move.tooltip = "Show the prompt so you can drag it where you want it.\nYou can also drag the prompt itself any time it's up; it remembers where you leave it."
     move:SetScript("OnClick", function() SetCardMoving(not cardMoving) end)
     f.moveButton = move
     local test = CreateFlatButton(f, "Test prompt", 96, 22)
@@ -2077,6 +2089,10 @@ local function CreateOptions()
     testWorkout:SetPoint("LEFT", test, "RIGHT", 8, 0)
     testWorkout.tooltip = "Show a sample workout with three exercises waiting."
     testWorkout:SetScript("OnClick", function() SlashCmdList.FOREVERFITNESS("test workout") end)
+    local resetPos = CreateFlatButton(f, "Reset position", 112, 22)
+    resetPos:SetPoint("LEFT", testWorkout, "RIGHT", 8, 0)
+    resetPos.tooltip = "Put the prompt back in its starting place, at the top middle of the screen."
+    resetPos:SetScript("OnClick", function() Safe(ResetPromptPosition) end)
     local reset = CreateFlatButton(f, "Reset totals", 104, 22)
     reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -630)
     reset.hoverColor = DANGER

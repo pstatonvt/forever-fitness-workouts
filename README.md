@@ -26,7 +26,8 @@ Real exercise for in-game moments, made for **WoW Forever**. In game the addon i
 - **Dungeons**: a classic dungeon counts as finished when its last boss dies (any wing's last boss for Scarlet Monastery, Dire Maul, Blackrock Spire and Stratholme), and bird dogs come when you leave. Dying and running back in doesn't end the run, and popping out for repairs keeps it open for an hour. Dungeons the addon doesn't know, and raids (optional), count when you leave alive after killing a boss or spending 10+ minutes inside.
 - **Your numbers**: change the reps for each exercise (1-100), or turn any of them off.
 - **Pause** on a character for a rest day (right-click the minimap button).
-- Minimap button (works with button collectors), Esc > Options > AddOns page, and a draggable prompt.
+- **Put the prompt where you like.** Drag it anywhere, any time; it comes back to the same spot every time, even after a reload. **Reset position** in the window puts it back at the top middle.
+- Minimap button (works with button collectors) and an Esc > Options > AddOns page.
 
 ## Usage
 
