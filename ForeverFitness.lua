@@ -66,6 +66,16 @@ local EXERCISES = {
     },
 }
 
+-- One color per exercise for the day breakdown, stacked in KINDS order (checked
+-- for color-blind separation and contrast against the dark panel).
+local KIND_COLORS = {
+    eat = { 0.200, 0.549, 0.929 },     -- blue
+    flight = { 0.906, 0.400, 0.141 },  -- orange
+    quest = { 0.000, 0.659, 0.533 },   -- aqua
+    dungeon = { 0.824, 0.557, 0.020 }, -- yellow
+    death = { 0.886, 0.302, 0.545 },   -- magenta
+}
+
 -- Buff names that mean "eating or drinking". Localized names come from the spells
 -- themselves (433 Food, 430 Drink); the English names are a fallback.
 local FOOD_SPELLS = { 433, 430 }
@@ -85,6 +95,7 @@ local DEFAULTS = {
     showMinimap = true,
     minimapAngle = 200,
     holdInDungeons = true, -- inside dungeons, raids and battlegrounds, prompts go to the skipped pile
+    activityView = "week", -- "week" bars or the "year" calendar in the window
 }
 local BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons" }
 local LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 } }
@@ -151,6 +162,7 @@ local function SanitizeDB(d)
     for key, r in pairs(LIMITS) do
         d[key] = IsNumber(d[key]) and Clamp(math.floor(d[key] + 0.5), r[1], r[2]) or DEFAULTS[key]
     end
+    if d.activityView ~= "week" and d.activityView ~= "year" then d.activityView = DEFAULTS.activityView end
     d.minimapAngle = IsNumber(d.minimapAngle) and (d.minimapAngle % 360) or DEFAULTS.minimapAngle
     local ex = type(d.exercises) == "table" and d.exercises or {}
     local clean = {}
@@ -225,6 +237,8 @@ local function SanitizeCharDB(c)
             kind = (r.kind == "raid") and "raid" or "party",
             enteredAt = r.enteredAt,
             bosses = IsNumber(r.bosses) and math.max(0, math.floor(r.bosses)) or 0,
+            finalBoss = type(r.finalBoss) == "string" and r.finalBoss:sub(1, 80) or nil,
+            leftAt = IsNumber(r.leftAt) and r.leftAt or nil,
         }
     end
 end
@@ -704,8 +718,9 @@ local function TodayKey()
     return now and DayKey(now) or nil
 end
 
--- The 7 day keys of this week, Monday first, and today's position (1-7); nil when unknown.
-local function WeekKeys()
+-- Day keys for the last `weeks` calendar weeks, Monday first, ending with this
+-- Sunday, and today's position in the list; nil when the clock can't be read.
+local function CalendarKeys(weeks)
     local now = WallClock()
     if not now or type(date) ~= "function" or type(time) ~= "function" then return nil end
     local ok, t = pcall(date, "*t", now)
@@ -713,9 +728,15 @@ local function WeekKeys()
     local back = (t.wday + 5) % 7 -- days since Monday (wday 1 = Sunday)
     local ok2, noon = pcall(time, { year = t.year, month = t.month, day = t.day, hour = 12 })
     if not ok2 or not IsNumber(noon) then return nil end
+    local first = (weeks - 1) * 7 + back -- days from the first Monday to today
     local keys = {}
-    for i = 1, 7 do keys[i] = DayKey(noon + (i - 1 - back) * DAY) end
-    return keys, back + 1
+    for i = 1, weeks * 7 do keys[i] = DayKey(noon + (i - 1 - first) * DAY) end
+    return keys, first + 1
+end
+
+-- The 7 day keys of this week, Monday first, and today's position (1-7); nil when unknown.
+local function WeekKeys()
+    return CalendarKeys(1)
 end
 
 -- Reps done on one day; kind nil = every exercise.
@@ -738,6 +759,34 @@ local function WeekDone(kind)
     local n = 0
     for _, key in ipairs(keys) do n = n + DayDone(key, kind) end
     return n
+end
+
+-- Workout days: in the last 365 days, this month, and streaks of days in a row
+-- (today not done yet doesn't break the current streak).
+local function ActivityStats()
+    local s = { year = 0, month = 0, streak = 0, best = 0 }
+    local keys, today = CalendarKeys(58) -- covers the 400 days kept
+    if not keys then return s end
+    local month = keys[today] and keys[today]:sub(1, 7)
+    local run = 0
+    for i = 1, today do
+        local active = DayDone(keys[i]) > 0
+        if active then
+            if i > today - 365 then s.year = s.year + 1 end
+            if month and keys[i]:sub(1, 7) == month then s.month = s.month + 1 end
+            run = run + 1
+            if run > s.best then s.best = run end
+        else
+            run = 0
+        end
+    end
+    local i = today
+    if DayDone(keys[i]) == 0 then i = i - 1 end
+    while i >= 1 and DayDone(keys[i]) > 0 do
+        s.streak = s.streak + 1
+        i = i - 1
+    end
+    return s
 end
 
 local function LifetimeDone(kind)
@@ -1396,10 +1445,61 @@ local function OnDied()
 end
 
 -- Dungeons ------------------------------------------------------------------
--- A run starts when you zone into a dungeon (or raid, if they count). It counts as
--- finished when you leave alive after killing a boss or spending dungeonMinutes inside.
+-- A run starts when you zone into a dungeon (or raid, if they count).
+--  * Classic dungeons count as finished when their last boss dies (any wing's
+--    last boss for dungeons with wings). Bird dogs come when you leave alive.
+--    Leaving before that (repairs, a hearth) keeps the run open for an hour.
+--  * Other dungeons (Forever's own) and raids: leave alive after killing a boss
+--    or spending dungeonMinutes inside.
 -- Leaving as a ghost (corpse run) keeps the run going.
+-- The combat log is off limits on this client, so a last-boss kill is seen in
+-- two ways: the boss-fight event, or the boss's corpse on any unit we can read
+-- (target, mouseover, focus, boss frames, party targets, nameplates).
 local RUN_STALE = 12 * 3600
+local RUN_RESUME = 3600 -- a run left before its last boss stays open this long
+
+local FINAL_BOSSES = { -- by instance (map) ID
+    [389] = { "Taragaman the Hungerer", "Bazzalan" },           -- Ragefire Chasm
+    [43] = { "Mutanus the Devourer" },                          -- Wailing Caverns
+    [36] = { "Edwin VanCleef" },                                -- The Deadmines
+    [33] = { "Archmage Arugal" },                               -- Shadowfang Keep
+    [48] = { "Aku'mai" },                                       -- Blackfathom Deeps
+    [34] = { "Bazil Thredd" },                                  -- The Stockade
+    [90] = { "Mekgineer Thermaplugg" },                         -- Gnomeregan
+    [47] = { "Charlga Razorflank" },                            -- Razorfen Kraul
+    [189] = { "Bloodmage Thalnos", "Arcanist Doan", "Herod",    -- Scarlet Monastery wings
+        "High Inquisitor Whitemane", "Scarlet Commander Mograine" },
+    [129] = { "Amnennar the Coldbringer" },                     -- Razorfen Downs
+    [70] = { "Archaedas" },                                     -- Uldaman
+    [209] = { "Chief Ukorz Sandscalp" },                        -- Zul'Farrak
+    [349] = { "Princess Theradras" },                           -- Maraudon
+    [109] = { "Shade of Eranikus" },                            -- Sunken Temple
+    [230] = { "Emperor Dagran Thaurissan" },                    -- Blackrock Depths
+    [229] = { "Overlord Wyrmthalak", "General Drakkisath" },    -- Lower / Upper Blackrock Spire
+    [429] = { "Alzzin the Wildshaper", "Prince Tortheldrin",    -- Dire Maul East / West / North
+        "King Gordok" },
+    [289] = { "Darkmaster Gandling" },                          -- Scholomance
+    [329] = { "Baron Rivendare", "Balnazzar" },                 -- Stratholme dead / live side
+}
+-- For clients that don't give the instance ID.
+local DUNGEON_IDS = {
+    ["Ragefire Chasm"] = 389, ["Wailing Caverns"] = 43, ["The Deadmines"] = 36, ["Deadmines"] = 36,
+    ["Shadowfang Keep"] = 33, ["Blackfathom Deeps"] = 48, ["The Stockade"] = 34, ["Stormwind Stockade"] = 34,
+    ["Gnomeregan"] = 90, ["Razorfen Kraul"] = 47, ["Scarlet Monastery"] = 189, ["Razorfen Downs"] = 129,
+    ["Uldaman"] = 70, ["Zul'Farrak"] = 209, ["Maraudon"] = 349, ["The Temple of Atal'Hakkar"] = 109,
+    ["Sunken Temple"] = 109, ["Blackrock Depths"] = 230, ["Blackrock Spire"] = 229,
+    ["Dire Maul"] = 429, ["Scholomance"] = 289, ["Stratholme"] = 329,
+}
+
+-- The last bosses of the run's dungeon, as a set; nil for dungeons not on the list.
+local function FinalBosses(run)
+    if run.kind ~= "party" then return nil end
+    local list = FINAL_BOSSES[run.id or -1] or FINAL_BOSSES[DUNGEON_IDS[run.name or ""] or -1]
+    if not list then return nil end
+    local set = {}
+    for _, n in ipairs(list) do set[n] = true end
+    return set
+end
 
 local function RunMinutes(run)
     local now = WallClock()
@@ -1408,7 +1508,50 @@ local function RunMinutes(run)
 end
 
 local function RunCounts(run)
+    if FinalBosses(run) then return run.finalBoss ~= nil end
     return run.bosses > 0 or RunMinutes(run) >= db.dungeonMinutes
+end
+
+-- The last boss is down: the run counts, bird dogs when you leave.
+local function OnFinalBoss(name)
+    local run = charDB.run
+    if not run or run.finalBoss or run.leftAt then return end
+    local finals = FinalBosses(run)
+    if not finals or not finals[name] then return end
+    run.finalBoss = name
+    if not charDB.paused and db.exercises.dungeon.on then
+        Print(name .. " is down: " .. run.name .. " counts as finished. Bird dogs when you leave.")
+    end
+end
+
+-- Looks for a dead last boss on every unit we can read, twice a second, only
+-- inside a listed dungeon until it's found.
+local BOSS_UNITS = { "target", "focus", "mouseover", "boss1", "boss2", "boss3", "boss4", "boss5",
+    "party1target", "party2target", "party3target", "party4target" }
+for i = 1, 40 do BOSS_UNITS[#BOSS_UNITS + 1] = "nameplate" .. i end
+
+local function DeadUnitName(unit)
+    if not (UnitExists and UnitIsDead and UnitName) then return nil end
+    local ok, exists = pcall(UnitExists, unit)
+    if not ok or IsSecret(exists) or not exists then return nil end
+    local ok2, dead = pcall(UnitIsDead, unit)
+    if not ok2 or IsSecret(dead) or not dead then return nil end
+    local ok3, name = pcall(UnitName, unit)
+    return ok3 and PlainString(name) or nil
+end
+
+local function ScanForFinalBoss()
+    local run = charDB.run
+    if not run or run.finalBoss or run.leftAt then return end
+    local finals = FinalBosses(run)
+    if not finals then return end
+    for _, unit in ipairs(BOSS_UNITS) do
+        local name = DeadUnitName(unit)
+        if name and finals[name] then
+            OnFinalBoss(name)
+            return
+        end
+    end
 end
 
 local function FinishRun(run)
@@ -1425,10 +1568,14 @@ local function CheckInstance()
     if run and wall and wall - run.enteredAt > RUN_STALE then
         charDB.run, run = nil, nil
     end
+    if run and run.leftAt and wall and wall - run.leftAt > RUN_RESUME then
+        charDB.run, run = nil, nil -- left before the last boss and didn't come back
+    end
     local counts = kind == "party" or (kind == "raid" and db.raidsCount)
     if counts then
         if run and (run.id == nil or id == nil or run.id == id) and (run.name == (name or run.name)) then
-            return -- still in the same run (reload, corpse run back in)
+            run.leftAt = nil
+            return -- still in the same run (reload, corpse run back in, back from repairs)
         end
         if run and not DeadOrGhost() then FinishRun(run) end
         if wall then
@@ -1436,16 +1583,33 @@ local function CheckInstance()
         end
     elseif run then
         if DeadOrGhost() then return end -- released: the run goes on
+        if run.leftAt then return end -- already out, waiting for you to come back
+        local finals = FinalBosses(run)
+        if finals and not run.finalBoss then
+            -- Out before the last boss: maybe just repairs. Keep the run open.
+            run.leftAt = wall or 0
+            if RunMinutes(run) >= 2 and db.exercises.dungeon.on and not charDB.paused then
+                local names = {}
+                for n in pairs(finals) do names[#names + 1] = n end
+                table.sort(names)
+                Print("left " .. run.name .. " before the last boss (" .. table.concat(names, " or ") ..
+                    "). Back within an hour and the run goes on; bird dogs come when that boss is down.")
+            end
+            return
+        end
         FinishRun(run)
     end
 end
 
-local function OnBossKilled()
-    if charDB.run then charDB.run.bosses = charDB.run.bosses + 1 end
+local function OnBossKilled(name)
+    if not charDB.run then return end
+    charDB.run.bosses = charDB.run.bosses + 1
+    if PlainString(name) then OnFinalBoss(name) end
 end
 
 -- Polling: food buffs and the taxi, twice a second ----------------------------
 local function Poll()
+    if charDB.run and not charDB.run.finalBoss and not charDB.run.leftAt then ScanForFinalBoss() end
     local eating = IsEating()
     if eating ~= nil then
         if eating and wasEating == false then OnStartedEating() end
@@ -1489,6 +1653,74 @@ end
 
 local DAY_LABELS = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 local BAR_MAX = 58 -- pixels for the best day of the week
+local CAL_WEEKS, CAL_PITCH = 53, 10 -- the year calendar: columns, and pixels per square with its gap
+local CAL_ALPHA = { 0.28, 0.5, 0.75, 1 } -- the accent, faded to bright, for levels 1-4
+
+local function SetCalendarColor(tex, level)
+    if level == 0 then
+        tex:SetColorTexture(1, 1, 1, 0.06)
+    else
+        tex:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], CAL_ALPHA[level])
+    end
+end
+
+-- "Wed Dec 9" from "2026-12-09".
+local function DayTitle(key)
+    local y, m, d = (key or ""):match("^(%d+)-(%d+)-(%d+)$")
+    if not y then return "" end
+    local weekday = ""
+    if type(time) == "function" and type(date) == "function" then
+        local ok, t = pcall(time, { year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
+        if ok and IsNumber(t) then
+            local ok2, w = pcall(date, "*t", t)
+            if ok2 and type(w) == "table" and IsNumber(w.wday) then
+                weekday = DAY_LABELS[(w.wday + 5) % 7 + 1] .. " "
+            end
+        end
+    end
+    return weekday .. (MONTHS[tonumber(m)] or m) .. " " .. tonumber(d)
+end
+
+-- A small square in the exercise's color, for chat-style text.
+local function Swatch(kind)
+    local c = KIND_COLORS[kind]
+    return string.format("|T%s:9:9:0:0:8:8:0:8:0:8:%d:%d:%d|t", FLAT,
+        math.floor(c[1] * 255 + 0.5), math.floor(c[2] * 255 + 0.5), math.floor(c[3] * 255 + 0.5))
+end
+
+-- "Wed Dec 9: [] 20 push-ups  [] 10 squats  (30 reps)", or a rest day.
+local function DayBreakdown(key)
+    local total = DayDone(key)
+    if total == 0 then
+        return "|cffffffff" .. DayTitle(key) .. ":|r rest day. Click it again to go back."
+    end
+    local parts = {}
+    for _, kind in ipairs(KINDS) do
+        local n = DayDone(key, kind)
+        if n > 0 then parts[#parts + 1] = Swatch(kind) .. " |cffffffff" .. FormatNumber(n) .. "|r " .. RepWord(kind, n) end
+    end
+    return "|cffffffff" .. DayTitle(key) .. ":|r  " .. table.concat(parts, "   ") ..
+        "   (" .. FormatNumber(total) .. " reps)"
+end
+
+local function DayTooltip(owner, key, hint)
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(DayTitle(key) .. (key == TodayKey() and " (today)" or ""), ACCENT[1], ACCENT[2], ACCENT[3])
+    local total = DayDone(key)
+    if total == 0 then
+        GameTooltip:AddLine("Rest day", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
+    else
+        for _, kind in ipairs(KINDS) do
+            local n = DayDone(key, kind)
+            if n > 0 then
+                GameTooltip:AddDoubleLine(Swatch(kind) .. " " .. EXERCISES[kind].name, FormatNumber(n), 1, 1, 1, 1, 1, 1)
+            end
+        end
+        GameTooltip:AddDoubleLine("All exercises", FormatNumber(total) .. " reps", 1, 1, 1, 1, 1, 1)
+    end
+    if hint then GameTooltip:AddLine(hint, TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3]) end
+    GameTooltip:Show()
+end
 
 local function CreateOptions()
     local version = GetVersion()
@@ -1669,31 +1901,137 @@ local function CreateOptions()
     }
 
     ---------------------------------------------------------------------------
-    -- This week: one bar per day, Monday to Sunday
+    -- Activity: this week as bars (click a day to split it by exercise), or the
+    -- last year as a calendar, one square per day, brighter for more reps.
     ---------------------------------------------------------------------------
-    CreateSectionHeader(f, "This week", -346)
+    CreateSectionHeader(f, "Activity", -346)
     local base = -442 -- bottom of the bars
+    local function ViewButton(text, view)
+        local b = CreateFlatButton(f, text, 48, 18)
+        b.view = view
+        b:SetScript("OnClick", function()
+            db.activityView = view
+            RefreshOptions()
+        end)
+        return b
+    end
+    f.yearButton = ViewButton("Year", "year")
+    f.yearButton:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -340)
+    f.yearButton.tooltip = "The last year as a calendar: one square per day, brighter for more reps.\nClick a day to see it by exercise."
+    f.weekButton = ViewButton("Week", "week")
+    f.weekButton:SetPoint("RIGHT", f.yearButton, "LEFT", -4, 0)
+    f.weekButton.tooltip = "This week, Monday to Sunday.\nClick a day to see it by exercise."
+
+    -- A clicked day (either view) is split by exercise on the line under the chart.
+    function f:SelectDay(key)
+        self.selectedKey = (self.selectedKey ~= key) and key or nil
+        self:Refresh()
+    end
+
+    -- Week view ---------------------------------------------------------------
+    local week = CreateFrame("Frame", nil, f)
+    week:SetAllPoints(f)
+    f.weekView = week
     local colW = (W - 32) / 7
     f.bars = {}
     for i = 1, 7 do
         local cx = 16 + (i - 0.5) * colW
-        local bar = f:CreateTexture(nil, "ARTWORK")
+        local hl = week:CreateTexture(nil, "BACKGROUND", nil, -5)
+        hl:SetSize(colW - 8, BAR_MAX + 36)
+        hl:SetPoint("BOTTOM", f, "TOPLEFT", cx, base - 18)
+        hl:SetColorTexture(1, 1, 1, 0.05)
+        hl:Hide()
+        local bar = week:CreateTexture(nil, "ARTWORK")
         bar:SetWidth(36)
         bar:SetPoint("BOTTOM", f, "TOPLEFT", cx, base)
-        local track = f:CreateTexture(nil, "BACKGROUND", nil, -6)
+        local track = week:CreateTexture(nil, "BACKGROUND", nil, -4)
         track:SetSize(36, BAR_MAX)
         track:SetPoint("BOTTOM", f, "TOPLEFT", cx, base)
         track:SetColorTexture(1, 1, 1, 0.03)
-        local count = CreateText(f, 11, TEXT_MAIN, "CENTER")
+        local segs = {}
+        for _, kind in ipairs(KINDS) do
+            local t = week:CreateTexture(nil, "ARTWORK")
+            t:SetWidth(36)
+            SetTexColor(t, KIND_COLORS[kind])
+            t:Hide()
+            segs[kind] = t
+        end
+        local count = CreateText(week, 11, TEXT_MAIN, "CENTER")
         count:SetPoint("BOTTOM", bar, "TOP", 0, 3)
-        local label = CreateText(f, 10, TEXT_DIM, "CENTER")
+        local label = CreateText(week, 10, TEXT_DIM, "CENTER")
         label:SetPoint("TOP", f, "TOPLEFT", cx, base - 4)
         label:SetText(DAY_LABELS[i])
-        f.bars[i] = { bar = bar, count = count, label = label }
+        local hit = CreateFrame("Button", nil, week)
+        hit:SetSize(colW - 4, BAR_MAX + 36)
+        hit:SetPoint("BOTTOM", f, "TOPLEFT", cx, base - 18)
+        hit:SetScript("OnClick", function(self) if self.key then f:SelectDay(self.key) end end)
+        hit:SetScript("OnEnter", function(self)
+            if self.key then DayTooltip(self, self.key, "Click to split it by exercise.") end
+        end)
+        hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.bars[i] = { bar = bar, count = count, label = label, segs = segs, hl = hl, hit = hit, cx = cx }
     end
+
+    -- Year view ---------------------------------------------------------------
+    local year = CreateFrame("Frame", nil, f)
+    year:SetAllPoints(f)
+    year:Hide()
+    f.yearView = year
+    local GRID_LEFT, GRID_TOP = 16 + 28, -374
+    for row, text in pairs({ [1] = "Mon", [3] = "Wed", [5] = "Fri" }) do
+        local fs = CreateText(year, 9, TEXT_DIM)
+        fs:SetPoint("TOPLEFT", f, "TOPLEFT", 16, GRID_TOP - (row - 1) * CAL_PITCH)
+        fs:SetText(text)
+    end
+    f.calSel = year:CreateTexture(nil, "BACKGROUND", nil, -3)
+    f.calSel:SetSize(CAL_PITCH + 2, CAL_PITCH + 2)
+    f.calSel:SetColorTexture(1, 1, 1, 0.9)
+    f.calSel:Hide()
+    f.cells, f.monthLabels = {}, {}
+    -- The squares are made the first time the calendar is shown.
+    function f:BuildCalendar()
+        if #self.cells > 0 then return end
+        for i = 1, CAL_WEEKS * 7 do
+            local col, row = math.floor((i - 1) / 7), (i - 1) % 7
+            local cell = CreateFrame("Button", nil, year)
+            cell:SetSize(CAL_PITCH, CAL_PITCH) -- the gap is part of the hit area
+            cell:SetPoint("TOPLEFT", f, "TOPLEFT", GRID_LEFT + col * CAL_PITCH, GRID_TOP - row * CAL_PITCH)
+            cell.tex = cell:CreateTexture(nil, "ARTWORK")
+            cell.tex:SetPoint("TOPLEFT", cell, "TOPLEFT", 1, -1)
+            cell.tex:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -1, 1)
+            cell:SetScript("OnClick", function(self) if self.key then f:SelectDay(self.key) end end)
+            cell:SetScript("OnEnter", function(self)
+                if self.key then DayTooltip(self, self.key, "Click to split it by exercise.") end
+            end)
+            cell:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            self.cells[i] = cell
+        end
+    end
+    -- Less [] [] [] [] [] More
+    local legend = CreateFrame("Frame", nil, year)
+    legend:SetAllPoints(f)
+    f.legend = legend
+    local more = CreateText(legend, 9, TEXT_DIM)
+    more:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, base - 25)
+    more:SetText("More")
+    local prev = more
+    for level = 4, 0, -1 do
+        local sq = legend:CreateTexture(nil, "ARTWORK")
+        sq:SetSize(CAL_PITCH - 2, CAL_PITCH - 2)
+        sq:SetPoint("RIGHT", prev, "LEFT", level == 4 and -4 or -2, 0)
+        SetCalendarColor(sq, level)
+        prev = sq
+    end
+    local less = CreateText(legend, 9, TEXT_DIM)
+    less:SetPoint("RIGHT", prev, "LEFT", -4, 0)
+    less:SetText("Less")
+    f.legendLess = less
+
+    -- The line under the chart: totals, or the clicked day by exercise.
     f.weekSummary = CreateText(f, 11, TEXT_DIM)
     f.weekSummary:SetPoint("TOPLEFT", f, "TOPLEFT", 16, base - 24)
     f.weekSummary:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+    f.weekSummary:SetWordWrap(false)
 
     ---------------------------------------------------------------------------
     -- Settings: rules on the left, the prompt on the right
@@ -1706,9 +2044,9 @@ local function CreateOptions()
     eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -510)
     eatCd:SetWidth(250)
     Track(eatCd)
-    local minutes = CreateSlider(f, "A dungeon counts after", 1, 60, 1, function(v) return v .. " min" end,
+    local minutes = CreateSlider(f, "Other dungeons count after", 1, 60, 1, function(v) return v .. " min" end,
         function() return db.dungeonMinutes end, function(v) db.dungeonMinutes = v end,
-        "Bird dogs come when you leave a dungeon alive, if you killed a boss there or stayed at least this long.\nDying and running back in doesn't end the run.")
+        "Classic dungeons count as finished when their last boss dies (any wing's last boss for Scarlet Monastery, Dire Maul and the like). Bird dogs come when you leave.\n\nDungeons the addon doesn't know (and raids) count when you leave alive after killing a boss or staying at least this long.\n\nDying and running back in, or popping out for repairs, doesn't end the run.")
     minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -554)
     minutes:SetWidth(250)
     Track(minutes)
@@ -1770,6 +2108,120 @@ local function CreateOptions()
     footer:SetPoint("RIGHT", f, "RIGHT", -16, 0)
     footer:SetText("/fitness help for commands   ·   Not medical advice: stop if anything hurts, and pick reps that suit you.")
 
+    function f:FillWeek()
+        local keys, todayIndex = WeekKeys()
+        local best = 0
+        for i = 1, 7 do
+            local n = keys and DayDone(keys[i]) or 0
+            if n > best then best = n end
+        end
+        for i, b in ipairs(self.bars) do
+            local key = keys and keys[i]
+            local n = key and DayDone(key) or 0
+            local future = todayIndex and i > todayIndex
+            local selected = key ~= nil and key == self.selectedKey
+            b.hit.key = (not future) and key or nil
+            b.hl:SetShown(selected)
+            local h = (best > 0 and n > 0) and math.max(3, math.floor(BAR_MAX * n / best + 0.5)) or 2
+            b.bar:SetHeight(h)
+            if i == todayIndex then
+                SetTexColor(b.bar, ACCENT)
+                b.label:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
+            else
+                b.bar:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], future and 0.12 or 0.55)
+                b.label:SetTextColor(TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
+            end
+            if selected then b.label:SetTextColor(1, 1, 1) end
+            -- The clicked day: the bar splits into one colored piece per exercise,
+            -- bottom to top in the table's order, with a 2px gap between pieces.
+            for _, kind in ipairs(KINDS) do b.segs[kind]:Hide() end
+            if selected and n > 0 then
+                b.bar:SetColorTexture(0, 0, 0, 0)
+                local used = {}
+                for _, kind in ipairs(KINDS) do
+                    if DayDone(key, kind) > 0 then used[#used + 1] = kind end
+                end
+                local gap = (h >= #used * 3) and 2 or 0
+                local room = h - gap * (#used - 1)
+                local y = 0
+                for j, kind in ipairs(used) do
+                    local sh = math.max(1, math.floor(room * DayDone(key, kind) / n + 0.5))
+                    if j == #used then sh = math.max(1, h - y) end -- the top piece takes the rounding
+                    local seg = b.segs[kind]
+                    seg:SetHeight(sh)
+                    seg:ClearAllPoints()
+                    seg:SetPoint("BOTTOM", f, "TOPLEFT", b.cx, base + y)
+                    seg:Show()
+                    y = y + sh + gap
+                end
+            end
+            b.count:SetText((n > 0) and FormatNumber(n) or (future and "" or "0"))
+        end
+    end
+
+    function f:FillCalendar()
+        self:BuildCalendar()
+        local keys, todayIndex = CalendarKeys(CAL_WEEKS)
+        -- Brightness by quartile of your own active days, like a contribution chart.
+        local values = {}
+        if keys then
+            for i = 1, todayIndex do
+                local n = DayDone(keys[i])
+                if n > 0 then values[#values + 1] = n end
+            end
+        end
+        table.sort(values)
+        local function Level(n)
+            if n <= 0 then return 0 end
+            local k = #values
+            if k < 4 then return math.max(1, math.ceil(4 * n / values[k])) end
+            if n <= values[math.ceil(k * 0.25)] then return 1 end
+            if n <= values[math.ceil(k * 0.5)] then return 2 end
+            if n <= values[math.ceil(k * 0.75)] then return 3 end
+            return 4
+        end
+        self.calSel:Hide()
+        for i, cell in ipairs(self.cells) do
+            local key = keys and keys[i]
+            if key and i <= todayIndex then
+                cell.key = key
+                SetCalendarColor(cell.tex, Level(DayDone(key)))
+                cell:Show()
+                if key == self.selectedKey then
+                    self.calSel:ClearAllPoints()
+                    self.calSel:SetPoint("CENTER", cell, "CENTER", 0, 0)
+                    self.calSel:Show()
+                end
+            else
+                cell.key = nil
+                cell:Hide()
+            end
+        end
+        -- Month names over the first week of each month, never crowded.
+        for _, fs in ipairs(self.monthLabels) do fs:Hide() end
+        local used, lastCol, lastMonth = 0, -10, nil
+        for col = 0, CAL_WEEKS - 1 do
+            local key = keys and keys[col * 7 + 1]
+            local m = key and tonumber(key:sub(6, 7))
+            if m and m ~= lastMonth then
+                if lastMonth and col - lastCol >= 3 then
+                    used = used + 1
+                    local fs = self.monthLabels[used]
+                    if not fs then
+                        fs = CreateText(self.yearView, 9, TEXT_DIM)
+                        self.monthLabels[used] = fs
+                    end
+                    fs:ClearAllPoints()
+                    fs:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 16 + 28 + col * CAL_PITCH, -372)
+                    fs:SetText(MONTHS[m])
+                    fs:Show()
+                    lastCol = col
+                end
+                lastMonth = m
+            end
+        end
+    end
+
     function f:Refresh()
         self.status:SetText(StatusText())
         local hasPile = #pile > 0
@@ -1792,31 +2244,33 @@ local function CreateOptions()
         self.totalRow.week:SetText(FormatNumber(WeekDone()))
         self.totalRow.life:SetText(FormatNumber(LifetimeDone()))
 
-        local keys, todayIndex = WeekKeys()
-        local best = 0
-        for i = 1, 7 do
-            local n = keys and DayDone(keys[i]) or 0
-            if n > best then best = n end
+        local yearView = db.activityView == "year"
+        self.weekView:SetShown(not yearView)
+        self.yearView:SetShown(yearView)
+        for _, b in ipairs({ self.weekButton, self.yearButton }) do
+            local on = (b.view == "year") == yearView
+            local c = on and ACCENT or TEXT_DIM
+            b.label:SetTextColor(c[1], c[2], c[3])
         end
-        for i, b in ipairs(self.bars) do
-            local n = keys and DayDone(keys[i]) or 0
-            local future = todayIndex and i > todayIndex
-            local h = (best > 0 and n > 0) and math.max(3, math.floor(BAR_MAX * n / best + 0.5)) or 2
-            b.bar:SetHeight(h)
-            if i == todayIndex then
-                SetTexColor(b.bar, ACCENT)
-                b.label:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
-            else
-                b.bar:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], future and 0.12 or 0.55)
-                b.label:SetTextColor(TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
-            end
-            b.count:SetText((n > 0) and FormatNumber(n) or (future and "" or "0"))
+        if yearView then self:FillCalendar() else self:FillWeek() end
+        -- The legend makes room when a clicked day needs the whole line.
+        local showLegend = yearView and not self.selectedKey
+        self.legend:SetShown(showLegend)
+        self.weekSummary:SetPoint("RIGHT", f, "RIGHT", showLegend and -130 or -16, 0)
+        if self.selectedKey then
+            self.weekSummary:SetText(DayBreakdown(self.selectedKey))
+        elseif yearView then
+            local a = ActivityStats()
+            self.weekSummary:SetText(string.format(
+                "Worked out |cffffffff%d %s|r in the last year  ·  %d this month  ·  Streak: |cffffffff%d|r (best %d)",
+                a.year, a.year == 1 and "day" or "days", a.month, a.streak, a.best))
+        else
+            local skipped = 0
+            for _, kind in ipairs(KINDS) do skipped = skipped + db.totals[kind].skipped end
+            self.weekSummary:SetText(string.format("This week: |cffffffff%s reps|r   ·   Lifetime: |cffff7d0a%s reps|r%s   ·   Skipped: %s",
+                FormatNumber(WeekDone()), FormatNumber(LifetimeDone()),
+                db.since and (" since " .. NiceDate(db.since)) or "", FormatNumber(skipped)))
         end
-        local skipped = 0
-        for _, kind in ipairs(KINDS) do skipped = skipped + db.totals[kind].skipped end
-        self.weekSummary:SetText(string.format("This week: |cffffffff%s reps|r   ·   Lifetime: |cffff7d0a%s reps|r%s   ·   Skipped: %s",
-            FormatNumber(WeekDone()), FormatNumber(LifetimeDone()),
-            db.since and (" since " .. NiceDate(db.since)) or "", FormatNumber(skipped)))
         for _, c in ipairs(controls) do c:Refresh() end
     end
     f:SetScript("OnShow", function(self) self:Refresh() end)
@@ -2122,11 +2576,11 @@ local handlers = {
         text = PlainString(text)
         if text and text:match(QUEST_DONE_PATTERN) then OnQuestTurnedIn(nil) end
     end,
-    ENCOUNTER_END = function(_, _, _, _, success)
+    ENCOUNTER_END = function(_, encounterName, _, _, success)
         if IsSecret(success) then return end
-        if success == 1 or success == true then OnBossKilled() end
+        if success == 1 or success == true then OnBossKilled(encounterName) end
     end,
-    BOSS_KILL = function() OnBossKilled() end,
+    BOSS_KILL = function(_, encounterName) OnBossKilled(encounterName) end,
     PLAYER_REGEN_DISABLED = function()
         if db.hideInCombat and card and card:IsShown() and not cardMoving then card:Hide() end
     end,

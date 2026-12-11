@@ -188,7 +188,8 @@ check("run started", cdb.run is not None and cdb.run.name == "The Deadmines")
 g.Tick(600)  # 1 minute
 g.Zone(None, "none", None)
 g.Tick(40)
-check("left after 1 min, no boss: no bird dogs", not card_shown(g) and cdb.run is None)
+check("left after 1 min, no boss: no bird dogs, run kept open", not card_shown(g) and cdb.run.leftAt is not None
+      and not any("before the last boss" in l for l in chat(g)))  # too short to mention
 
 g.Zone("The Deadmines", "party", 36)
 g.Fire("ENCOUNTER_END", 1, "Rhahk'Zor", 1, 5, 1)
@@ -204,18 +205,72 @@ g.Revive()
 check("back in: same run", cdb.run is not None and cdb.run.bosses == 1)
 g.Fire("ENCOUNTER_END", 2, "Sneed", 1, 5, 0)  # a wipe
 check("failed encounter not counted", cdb.run.bosses == 1)
+lua.execute("NOW = NOW + 5 * 60")
 g.Zone(None, "none", None)
 g.Tick(40)
-check("left alive after a boss: bird dogs", card_title(g) == "10 BIRD DOGS" and "The Deadmines" in card(g).reason._text)
+check("classic dungeon: a boss isn't enough, run stays open", not card_shown(g) and cdb.run is not None
+      and cdb.run.leftAt is not None and any("before the last boss (Edwin VanCleef)" in l for l in chat(g)))
+g.Tick(3000)  # out for repairs
+g.Zone("The Deadmines", "party", 36)
+check("back in: the run goes on", cdb.run is not None and cdb.run.leftAt is None and cdb.run.bosses == 1)
+g.Fire("ENCOUNTER_END", 3, "Edwin VanCleef", 1, 5, 1)
+check("last boss kill noticed", cdb.run.finalBoss == "Edwin VanCleef" and any("counts as finished" in l for l in chat(g)))
+g.Tick(20)
+check("no bird dogs until you leave", not card_shown(g))
+g.Zone(None, "none", None)
+g.Tick(40)
+check("left after the last boss: bird dogs", card_title(g) == "10 BIRD DOGS" and "The Deadmines" in card(g).reason._text)
 answer(g)
 check("bird dogs counted", db.totals.dungeon.done == 10)
+
+# Without the boss-fight event: the last boss's corpse on a unit we can read.
+lua.execute("""
+SEEN = {}
+local realExists, realName, realDead = UnitExists, UnitName, UnitIsDead
+UnitExists = function(u) return SEEN[u] ~= nil or realExists(u) end
+UnitName = function(u) if SEEN[u] then return SEEN[u].name end return realName(u) end
+UnitIsDead = function(u) if SEEN[u] then return SEEN[u].dead end return realDead(u) end
+""")
+g.Zone("Wailing Caverns", "party", 43)
+g.Tick(40)
+lua.execute('SEEN = { nameplate7 = { name = "Mutanus the Devourer", dead = false } }')
+g.Tick(10)
+check("last boss alive on a nameplate: not yet", cdb.run.finalBoss is None)
+lua.execute('SEEN = { party2target = { name = "Mutanus the Devourer", dead = true } }')
+g.Tick(10)
+check("last boss's corpse seen: run finished", cdb.run.finalBoss == "Mutanus the Devourer")
+lua.execute('SEEN = {}')
+g.Zone(None, "none", None)
+g.Tick(40)
+check("bird dogs for Wailing Caverns", card_title(g) == "10 BIRD DOGS" and "Wailing Caverns" in card(g).reason._text)
+answer(g)
+
+# Left early and never back: the run lapses, no bird dogs.
+g.Zone("Shadowfang Keep", "party", 33)
+lua.execute("NOW = NOW + 20 * 60")
+g.Zone(None, "none", None)
+g.Tick(40)
+lua.execute("NOW = NOW + 2 * 3600")
+g.Zone("Elwynn Forest", "none", None)
+g.Tick(40)
+check("left before the last boss, not back in an hour: run dropped", cdb.run is None and not card_shown(g))
+
+# Scarlet Monastery: any wing's last boss counts.
+g.Zone("Scarlet Monastery", "party", 189)
+g.Tick(40)
+g.Fire("ENCOUNTER_END", 4, "Arcanist Doan", 1, 5, 1)
+g.Zone(None, "none", None)
+g.Tick(40)
+check("one wing's last boss finishes Scarlet Monastery", card_title(g) == "10 BIRD DOGS")
+answer(g)
+check("bird dogs counted (three runs)", db.totals.dungeon.done == 30)
 
 g.Zone("Molten Core", "raid", 409)
 g.Tick(40)
 lua.execute("NOW = NOW + 11 * 60")
 g.Zone(None, "none", None)
 g.Tick(40)
-check("raid counts after 11 min (default rule)", card_title(g) == "10 BIRD DOGS" and "Raid finished" in card(g).reason._text)
+check("raid counts after 11 min (raids keep the old rule)", card_title(g) == "10 BIRD DOGS" and "Raid finished" in card(g).reason._text)
 answer(g)
 db.raidsCount = False
 g.Zone("Molten Core", "raid", 409)
@@ -223,18 +278,18 @@ check("raids off: no run", cdb.run is None)
 g.Zone(None, "none", None)
 
 # A reload inside keeps the run (saved per character).
-g.Zone("Wailing Caverns", "party", 43)
+g.Zone("Zephras Depths", "party", 9001)  # not on the list: the time rule
 saved = g.SaveVariables()
 all_errors += errors(g)
 lua2, g2 = session(saved)
-lua2.execute('INST = { name = "Wailing Caverns", kind = "party", id = 43 }')
+lua2.execute('INST = { name = "Zephras Depths", kind = "party", id = 9001 }')
 g2.Fire("PLAYER_ENTERING_WORLD", False, True)
-check("run survives a reload", g2.ForeverFitnessCharDB.run is not None and g2.ForeverFitnessCharDB.run.name == "Wailing Caverns")
-check("totals survive a reload", g2.ForeverFitnessDB.totals.eat.done == 10 and g2.ForeverFitnessDB.totals.dungeon.done == 20)
+check("run survives a reload", g2.ForeverFitnessCharDB.run is not None and g2.ForeverFitnessCharDB.run.name == "Zephras Depths")
+check("totals survive a reload", g2.ForeverFitnessDB.totals.eat.done == 10 and g2.ForeverFitnessDB.totals.dungeon.done == 40)
 lua2.execute("NOW = NOW + 30 * 60")
 g2.Zone(None, "none", None)
 g2.Tick(40)
-check("finished after reload: bird dogs", card_title(g2) == "10 BIRD DOGS")
+check("unlisted dungeon, 30 min, after a reload: bird dogs", card_title(g2) == "10 BIRD DOGS")
 answer(g2)
 all_errors += errors(g2)
 
@@ -458,7 +513,7 @@ check("in a dungeon: no popup, saved to the pile", not card_shown(g)
       and pile(g) == {"flight": (10, 10), "quest": (10, 10), "death": (10, 10)})
 check("dungeon note said once", sum("in a dungeon" in line for line in chat(g)) == 1)
 g.Revive()
-lua.execute("NOW = NOW + 15 * 60")
+g.Fire("ENCOUNTER_END", 3, "Edwin VanCleef", 1, 5, 1)
 g.Zone(None, "none", None)
 g.Tick(40)
 check("leaving: bird dogs still pop up", card_title(g) == "10 BIRD DOGS")
@@ -493,6 +548,65 @@ all_errors += errors(g4)
 lua5, g5 = session('ForeverFitnessCharDB = { skipped = { { kind = "eat", reps = 9999, counted = -3 }, { kind = "nope", reps = 5 }, "x" } }')
 check("junk pile repaired", pile(g5) == {"eat": (500, 0)})
 all_errors += errors(g5)
+
+# ---------------------------------------------------------------------------
+# 10. Activity: click a day to split it by exercise; the year calendar.
+lua, g = session('ForeverFitnessDB = { activityView = "sideways" }')
+db = g.ForeverFitnessDB
+check("junk view setting repaired", db.activityView == "week")
+for cmd in ("/fitness test eat", "/fitness test death"):
+    g.RunSlash(cmd)
+    g.Tick(2)
+    answer(g)
+# Earlier days: a streak of 3, a quieter day, a bigger day, and one last week.
+lua.execute("""
+local function Key(back) return os.date("%Y-%m-%d", time() - back * 86400) end
+ForeverFitnessDB.days[Key(1)] = { eat = 5, flight = 0, quest = 0, dungeon = 0, death = 0 }
+ForeverFitnessDB.days[Key(2)] = { eat = 0, flight = 0, quest = 40, dungeon = 10, death = 0 }
+ForeverFitnessDB.days[Key(9)] = { eat = 0, flight = 10, quest = 0, dungeon = 0, death = 0 }
+""")
+g.RunSlash("/fitness")
+opts = g.ForeverFitnessOptions
+today = g.DayKeyNow()
+bars = lua_list(opts.bars)
+tb = [b for b in bars if b.hit.key == today][0]
+check("week view by default, today's bar clickable", opts.weekView.IsShown(opts.weekView) and tb is not None)
+g.Click(tb.hit)
+check("click a day: it's selected", opts.selectedKey == today and tb.hl.IsShown(tb.hl))
+check("selected bar splits into exercise colors", tb.segs.eat.IsShown(tb.segs.eat) and tb.segs.death.IsShown(tb.segs.death)
+      and not tb.segs.quest.IsShown(tb.segs.quest))
+check("pieces add up to the bar", tb.segs.eat._h + tb.segs.death._h + 2 == tb.bar._h)
+line = opts.weekSummary._text
+check("line under the chart splits the day", "10|r push-ups" in line and "10|r dead bugs" in line and "(20 reps)" in line)
+g.Click(tb.hit)
+check("click again: back to the week totals", opts.selectedKey is None and "This week:" in opts.weekSummary._text
+      and not tb.segs.eat.IsShown(tb.segs.eat))
+
+g.Click(opts.yearButton)
+check("Year button: calendar shown, saved", db.activityView == "year" and opts.yearView.IsShown(opts.yearView)
+      and not opts.weekView.IsShown(opts.weekView))
+cells = lua_list(opts.cells)
+check("53 weeks of squares", len(cells) == 53 * 7)
+shown = [c for c in cells if c.IsShown(c)]
+check("no squares for days still to come", 0 < len(shown) <= 53 * 7 and cells[len(shown) - 1].key == today)
+by_key = {c.key: c for c in shown}
+alpha = lambda k: by_key[k].tex._color[4]
+k1 = lua.eval('os.date("%Y-%m-%d", time() - 86400)')
+k2 = lua.eval('os.date("%Y-%m-%d", time() - 2 * 86400)')
+k5 = lua.eval('os.date("%Y-%m-%d", time() - 5 * 86400)')
+check("rest day is the faint square", by_key[k5].tex._color[1] == 1 and alpha(k5) < 0.1)
+check("brighter for more reps", alpha(k1) < alpha(today) < alpha(k2))
+s_line = opts.weekSummary._text
+check("calendar counts workout days and the streak", "4 days" in s_line and "Streak: |cffffffff3|r (best 3)" in s_line)
+check("legend shown", opts.legend.IsShown(opts.legend))
+g.Click(by_key[k2])
+check("click a square: split by exercise", "40|r squats" in opts.weekSummary._text and "10|r bird dogs" in opts.weekSummary._text
+      and opts.calSel.IsShown(opts.calSel) and not opts.legend.IsShown(opts.legend))
+g.Click(by_key[k5])
+check("rest day says so", "rest day" in opts.weekSummary._text)
+g.Click(opts.weekButton)
+check("back to the week view", db.activityView == "week" and opts.weekView.IsShown(opts.weekView))
+all_errors += errors(g)
 
 # ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)

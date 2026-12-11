@@ -20,9 +20,10 @@ Real exercise for in-game moments, made for **WoW Forever**. In game the addon i
 - **Quiet in dungeons.** Inside dungeons, raids and battlegrounds, prompts don't pop up mid-pull; they go straight to your skipped workouts. When you leave, a chat line tells you what's saved. You can turn this off in the options.
 - **Nothing gets lost.** Exercises still waiting survive a `/reload` or logout and come back when you log in.
 - **Waits for combat to end.** Nothing pops up mid-fight; everything that came up during the fight is waiting afterwards.
-- **Today, this week and lifetime** totals for every exercise, a Monday-to-Sunday chart of the week, and your lifetime reps since you started. Hover any number for this character's totals and your skips.
+- **Today, this week and lifetime** totals for every exercise, and your lifetime reps since you started. Hover any number for this character's totals and your skips.
+- **Activity chart.** **Week** shows Monday to Sunday as bars: click a day and its bar splits into one color per exercise, with the breakdown underneath. **Year** shows the last 53 weeks as a calendar of small squares, faint for rest days and brighter the more you did, with how many days you worked out this year and this month and your streak. Hover or click any square for that day.
 - **Made for casters.** Push-ups come at most once every 5 minutes by default, so drinking after every fight doesn't mean 100 push-ups an hour.
-- **Dungeons**: bird dogs come when you leave a dungeon alive after killing a boss or spending 10+ minutes inside. Dying and running back in doesn't end the run. Raids count too (optional).
+- **Dungeons**: a classic dungeon counts as finished when its last boss dies (any wing's last boss for Scarlet Monastery, Dire Maul, Blackrock Spire and Stratholme), and bird dogs come when you leave. Dying and running back in doesn't end the run, and popping out for repairs keeps it open for an hour. Dungeons the addon doesn't know, and raids (optional), count when you leave alive after killing a boss or spending 10+ minutes inside.
 - **Your numbers**: change the reps for each exercise (1-100), or turn any of them off.
 - **Pause** on a character for a rest day (right-click the minimap button).
 - Minimap button (works with button collectors), Esc > Options > AddOns page, and a draggable prompt.
