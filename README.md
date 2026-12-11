@@ -14,10 +14,11 @@ Real exercise for in-game moments, for **WoW Forever**. Every time you eat, fly,
 
 ## Features
 
-- **A prompt card** with the exercise, why it appeared, and a quick form tip (hover it for the full tip). Click **Done** when you've done them, or **Skip**.
-- **Totals**: today, this character and all characters, for every exercise. Skips are counted separately.
-- **Waits for combat to end.** Nothing pops up mid-fight.
-- **Stacks sensibly.** Turn in three quests at once and you get one card for 30 squats. Different exercises queue up ("1 of 3").
+- **A prompt card** with the exercise, why it appeared, and full how-to instructions. The card grows to fit them, so nothing is cut off. Click **Done** when you've done them, or **Skip**.
+- **Workouts build themselves.** When several things happen at once (a fight, then a quest turn-in, then a death), they collect into one workout list. Check each exercise off (or skip it) in any order, or use **All done** / **Skip all**. Repeats add up: three quests at once is one row of 30 squats.
+- **Nothing gets lost.** Exercises still waiting survive a `/reload` or logout and come back when you log in.
+- **Waits for combat to end.** Nothing pops up mid-fight; everything that came up during the fight is waiting afterwards.
+- **Today, this week and lifetime** totals for every exercise, a Monday-to-Sunday chart of the week, and your lifetime reps since you started. Hover any number for this character's totals and your skips.
 - **Made for casters.** Push-ups come at most once every 5 minutes by default, so drinking after every fight doesn't mean 100 push-ups an hour.
 - **Dungeons**: bird dogs come when you leave a dungeon alive after killing a boss or spending 10+ minutes inside. Dying and running back in doesn't end the run. Raids count too (optional).
 - **Your numbers**: change the reps for each exercise (1-100), or turn any of them off.
@@ -27,9 +28,10 @@ Real exercise for in-game moments, for **WoW Forever**. Every time you eat, fly,
 ## Usage
 
 - `/fitness`: open the options and totals window (also `/foreverfitness`)
-- `/fitness stats`: print your totals in chat
+- `/fitness stats`: print today, this week and lifetime in chat
 - `/fitness on` | `off`: resume or pause on this character
 - `/fitness test [eat | flight | quest | dungeon | death]`: show a sample prompt
+- `/fitness test workout`: show a sample workout with three exercises waiting
 - `/fitness clear`: drop every waiting prompt
 - `/fitness minimap`: show or hide the minimap button
 - `/fitness reset`: reset window and prompt positions

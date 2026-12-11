@@ -43,8 +43,8 @@ end
 function Zone(name, kind, id) INST = { name = name, kind = kind, id = id }; Fire("PLAYER_ENTERING_WORLD", false, false) end
 QUESTS = { [100] = "The Collector", [101] = "Wolves Across the Border" }
 C_QuestLog = { GetTitleForQuestID = function(id) return QUESTS[id] end }
-TODAY = "2026-12-11"
-date = function(fmt) return TODAY end
+date = function(fmt, t) return os.date(fmt, t or time()) end
+function DayKeyNow() return os.date("%Y-%m-%d", time()) end
 """
 
 
@@ -126,7 +126,7 @@ g.Tick(10)
 answer(g, True)
 check("Done counts 10 push-ups", db.totals.eat.done == 10 and g.ForeverFitnessCharDB.totals.eat.done == 10)
 check("Done prints totals", any("+10 push-ups" in line for line in chat(g)))
-check("today counted", db.today.totals.eat.done == 10)
+check("today counted in the day history", db.days[g.DayKeyNow()].eat == 10)
 lua.execute('BUFFS = { "Drink" }')
 g.Tick(10)
 check("drinking again within 5 min: no prompt", not card_shown(g))
@@ -249,12 +249,17 @@ g.Tick(20)
 check("in combat: prompt waits", not card_shown(g))
 g.LeaveCombat()
 g.Tick(20)
-check("after combat: prompt shows", card_shown(g) and card_title(g) == "10 SQUATS")
-check("food seen after combat queues push-ups too", "1 of 2" in (card(g).count._text or ""))
-answer(g)
-check("next prompt follows", card_title(g) == "10 PUSH-UPS")
-answer(g)
-check("queue empties", not card_shown(g))
+check("after combat: prompt shows", card_shown(g))
+c = card(g)
+check("two waiting: the workout list shows both", c.workout is True and c.listView.IsShown(c.listView)
+      and c.rows[1].name._text == "10 SQUATS" and c.rows[2].name._text == "10 PUSH-UPS")
+check("workout header counts reps", "2 exercises" in c.listSub._text and "20 reps" in c.listSub._text)
+check("each row shows the full how-to", c.rows[2].cue._text.startswith("Hands a little wider"))
+g.Click(c.rows[2].done)  # out of order: push-ups first
+check("check off out of order", db.totals.eat.done == 10 and db.totals.quest.done == 0)
+check("list stays a list for the last one", c.workout is True and c.rows[1].name._text == "10 SQUATS" and not c.rows[2].IsShown(c.rows[2]))
+g.Click(c.rows[1].skip)
+check("skip from the list", db.totals.quest.skipped == 10 and not card_shown(g))
 lua.execute('BUFFS = {}')
 g.Tick(10)
 
@@ -276,6 +281,43 @@ check("custom reps used", card_title(g) == "25 SQUATS")
 g.RunSlash("/fitness clear")
 check("clear drops waiting prompts", not card_shown(g))
 
+# Workout: All done / Skip all, and the queue survives a reload.
+g.RunSlash("/fitness test workout")
+g.Tick(2)
+c = card(g)
+check("test workout: three rows", c.workout is True and c.rows[3].IsShown(c.rows[3]))
+check("card grows with the rows", c._h > 3 * 42)
+q_before = db.totals.quest.done
+g.Click(c.allDoneButton)
+check("All done checks off everything", not card_shown(g) and db.totals.quest.done == q_before + 25
+      and any("workout done: 3 exercises" in line for line in chat(g)))
+g.RunSlash("/fitness test workout")
+g.Tick(2)
+d_skip = db.totals.death.skipped
+g.Click(card(g).skipAllButton)
+check("Skip all", not card_shown(g) and db.totals.death.skipped == d_skip + 10)
+g.RunSlash("/fitness test workout")
+g.Tick(2)
+saved = g.SaveVariables()
+all_errors += errors(g)
+lua3, g3 = session(saved)
+g3.Fire("PLAYER_ENTERING_WORLD", False, True)
+g3.Tick(60)
+c3 = g3.ForeverFitnessPrompt
+check("waiting workout comes back after /reload", c3 is not None and c3.IsShown(c3) and c3.workout is True
+      and len(lua_list(g3.ForeverFitnessCharDB.queue)) == 3)
+check("reload says what's waiting", any("still waiting" in line for line in chat(g3)))
+all_errors += errors(g3)
+g.RunSlash("/fitness clear")
+
+# The single card shows the whole how-to and sizes to it.
+g.RunSlash("/fitness test dungeon")
+g.Tick(2)
+c = card(g)
+check("single card: full instructions", c.cue._text.endswith("each side counts as one.") and c.cue.IsShown(c.cue))
+check("single card taller than the old fixed size", c._h > 96)
+answer(g)
+
 # ---------------------------------------------------------------------------
 # 8. Options window: opens, controls work, totals shown, day rolls over.
 g.RunSlash("/fitness test death")
@@ -284,7 +326,12 @@ answer(g)
 g.RunSlash("/fitness")
 opts = g.ForeverFitnessOptions
 check("options open", opts is not None and opts.IsShown(opts))
-check("death total shown", opts.rows.death.total._text == "10")
+death_life = str(int(db.totals.death.done))
+check("death lifetime shown", opts.rows.death.life._text == death_life and death_life != "0")
+check("death this week shown", opts.rows.death.week._text == death_life)
+check("all-exercises lifetime row", opts.totalRow.life._text not in (None, "", "0"))
+keys = lua.eval("function() local n = 0; for _, b in ipairs(ForeverFitnessOptions.bars) do if b.count._text ~= '' then n = n + 1 end end; return n end")()
+check("week chart has 7 days with past and today filled in", len(lua_list(opts.bars)) == 7 and keys >= 1)
 before = db.playSound
 g.Click(g.FindButton("Sound"))
 check("Sound checkbox toggles", db.playSound != before)
@@ -299,12 +346,17 @@ g.Click(g.FindButton("Move prompt"))
 check("move mode shows the prompt", card_shown(g))
 g.Click(g.FindButton("Done"))
 check("move mode ends", not card_shown(g))
-lua.execute('TODAY = "2026-12-12"')
+week_before = opts.rows.death.week._text
+lua.execute("NOW = NOW + 86400")
 opts.Refresh(opts)
-check("new day: today resets, all-time stays", opts.rows.death.today._text == "0" and opts.rows.death.total._text == "10")
+check("next day: today resets, lifetime stays", opts.rows.death.today._text == "0" and opts.rows.death.life._text == death_life)
+lua.execute("NOW = NOW + 8 * 86400")
+opts.Refresh(opts)
+check("next week: week resets, lifetime stays", opts.rows.death.week._text == "0" and opts.rows.death.life._text == death_life)
+check("lifetime summary has a since date", "since" in opts.weekSummary._text)
 g.Click(g.FindButton("Reset totals"))
 g.Click(g.FindButton("Sure? Click again"))
-check("reset totals (two clicks)", db.totals.death.done == 0)
+check("reset totals (two clicks)", db.totals.death.done == 0 and opts.totalRow.life._text == "0")
 g.RunSlash("/fitness stats")
 g.RunSlash("/fitness minimap")
 g.RunSlash("/fitness reset")

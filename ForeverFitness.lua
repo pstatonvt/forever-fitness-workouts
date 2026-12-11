@@ -42,27 +42,27 @@ local EXERCISES = {
     eat = {
         name = "Push-ups", one = "push-up", when = "Eat or drink",
         icon = "Interface\\Icons\\INV_Misc_Food_15",
-        cue = "Hands under shoulders, body straight, chest to the floor. Knees down is fine.",
+        cue = "Hands a little wider than your shoulders, body in one straight line from head to heels. Lower until your chest nearly touches the floor, then press back up. Too hard? Drop to your knees or push off a table or wall.",
     },
     flight = {
         name = "Crunches", one = "crunch", when = "Take a flight path",
         icon = "Interface\\Icons\\Ability_Mount_Gryphon_01",
-        cue = "On your back, knees bent: curl your shoulders off the floor, then lower slowly.",
+        cue = "Lie on your back, knees bent, feet flat, hands crossed on your chest or lightly behind your head. Breathe out and curl your shoulders off the floor with your stomach muscles, not by pulling your neck. Lower slowly.",
     },
     quest = {
         name = "Squats", one = "squat", when = "Turn in a quest",
         icon = "Interface\\Icons\\INV_Scroll_03",
-        cue = "Feet shoulder-width apart, sit back until your thighs are level, stand tall.",
+        cue = "Stand with feet shoulder-width apart, toes turned out slightly. Push your hips back and bend your knees as if sitting in a chair, chest up and knees following your toes, until your thighs are about level. Drive back up through your heels.",
     },
     dungeon = {
         name = "Bird dogs", one = "bird dog", when = "Finish a dungeon",
         icon = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
-        cue = "On all fours: reach one arm and the opposite leg out, hold, then switch sides.",
+        cue = "Start on hands and knees, hands under shoulders, knees under hips, back flat. Reach one arm forward and the opposite leg back until both are level with your body, hold for a breath, then bring them back. Switch sides; each side counts as one.",
     },
     death = {
         name = "Dead bugs", one = "dead bug", when = "Die",
         icon = "Interface\\Icons\\Ability_Rogue_FeignDeath",
-        cue = "On your back, arms and knees up: lower one arm and the opposite leg, then switch.",
+        cue = "Lie on your back, arms pointing at the ceiling, knees bent at 90 degrees above your hips. Press your lower back into the floor. Slowly lower one arm behind your head and the opposite leg toward the floor, then return and switch. Each side counts as one.",
     },
 }
 
@@ -89,9 +89,11 @@ local BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showM
 local LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 } }
 local REPS_MIN, REPS_MAX, REPS_DEFAULT = 1, 100, 10
 local QUEUE_MAX_REPS = 500
--- Per character: ForeverFitnessCharDB = { paused, totals, run, hinted }
+local DAYS_KEPT = 400 -- days of history (week chart, today, this week)
+-- Per character: ForeverFitnessCharDB = { paused, totals, run, hinted, queue }
 
 local db, charDB
+local queue = {} -- waiting exercises: { kind, reps, events, reason }; saved per character
 
 local function IsNumber(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -122,6 +124,20 @@ local function SanitizeTotals(t)
     return clean
 end
 
+local function IsDayKey(k)
+    return type(k) == "string" and k:match("^%d%d%d%d%-%d%d%-%d%d$") ~= nil
+end
+
+-- { eat = n, ... } reps done that day, whole and non-negative.
+local function SanitizeDay(t)
+    if type(t) ~= "table" then t = {} end
+    local clean = {}
+    for _, kind in ipairs(KINDS) do
+        clean[kind] = IsNumber(t[kind]) and math.max(0, math.floor(t[kind])) or 0
+    end
+    return clean
+end
+
 local function SanitizeDB(d)
     for _, key in ipairs(BOOLEANS) do
         if type(d[key]) ~= "boolean" then d[key] = DEFAULTS[key] end
@@ -141,8 +157,27 @@ local function SanitizeDB(d)
     end
     d.exercises = clean
     d.totals = SanitizeTotals(d.totals)
-    local today = type(d.today) == "table" and d.today or {}
-    d.today = { date = type(today.date) == "string" and today.date:sub(1, 20) or "", totals = SanitizeTotals(today.totals) }
+    -- days["2026-12-11"] = { eat = reps done, ... }
+    local days = {}
+    if type(d.days) == "table" then
+        for k, v in pairs(d.days) do
+            if IsDayKey(k) then days[k] = SanitizeDay(v) end
+        end
+    end
+    -- Builds before 1.0.0 kept only "today".
+    if type(d.today) == "table" and IsDayKey(d.today.date) and not days[d.today.date] and type(d.today.totals) == "table" then
+        local t = SanitizeTotals(d.today.totals)
+        local day = SanitizeDay(nil)
+        for _, kind in ipairs(KINDS) do day[kind] = t[kind].done end
+        days[d.today.date] = day
+    end
+    d.today = nil
+    local keys = {}
+    for k in pairs(days) do keys[#keys + 1] = k end
+    table.sort(keys)
+    for i = 1, #keys - DAYS_KEPT do days[keys[i]] = nil end
+    d.days = days
+    d.since = IsDayKey(d.since) and d.since or keys[1]
     d.promptPosition = SanitizePosition(d.promptPosition)
     d.optionsPosition = SanitizePosition(d.optionsPosition)
 end
@@ -151,6 +186,22 @@ local function SanitizeCharDB(c)
     if type(c.paused) ~= "boolean" then c.paused = false end
     if type(c.hinted) ~= "boolean" then c.hinted = nil end
     c.totals = SanitizeTotals(c.totals)
+    -- Waiting exercises survive /reload and logout: valid kinds only, one entry each.
+    local q, seen = {}, {}
+    if type(c.queue) == "table" then
+        for _, e in ipairs(c.queue) do
+            if type(e) == "table" and EXERCISES[e.kind] and not seen[e.kind] and IsNumber(e.reps) then
+                seen[e.kind] = true
+                q[#q + 1] = {
+                    kind = e.kind,
+                    reps = Clamp(math.floor(e.reps), 1, QUEUE_MAX_REPS),
+                    events = IsNumber(e.events) and math.max(1, math.floor(e.events)) or 1,
+                    reason = type(e.reason) == "string" and e.reason:sub(1, 120) or nil,
+                }
+            end
+        end
+    end
+    c.queue = q
     local r = c.run
     if type(r) ~= "table" or not IsNumber(r.enteredAt) or type(r.kind) ~= "string" then
         c.run = nil
@@ -172,6 +223,7 @@ local function LoadSaved()
     if type(ForeverFitnessCharDB) ~= "table" then ForeverFitnessCharDB = {} end
     charDB = ForeverFitnessCharDB
     SanitizeCharDB(charDB)
+    queue = charDB.queue
 end
 
 -------------------------------------------------------------------------------
@@ -624,34 +676,86 @@ end
 -------------------------------------------------------------------------------
 local RefreshOptions -- defined under Options window
 
-local function RollToday()
-    local d = TodayString()
-    if db.today.date ~= d then
-        db.today = { date = d, totals = SanitizeTotals(nil) }
-    end
+local DAY = 86400
+
+local function DayKey(t)
+    if type(date) ~= "function" then return nil end
+    local ok, s = pcall(date, "%Y-%m-%d", t)
+    return ok and IsDayKey(s) and s or nil
+end
+
+local function TodayKey()
+    local now = WallClock()
+    return now and DayKey(now) or nil
+end
+
+-- The 7 day keys of this week, Monday first, and today's position (1-7); nil when unknown.
+local function WeekKeys()
+    local now = WallClock()
+    if not now or type(date) ~= "function" or type(time) ~= "function" then return nil end
+    local ok, t = pcall(date, "*t", now)
+    if not ok or type(t) ~= "table" or not IsNumber(t.wday) then return nil end
+    local back = (t.wday + 5) % 7 -- days since Monday (wday 1 = Sunday)
+    local ok2, noon = pcall(time, { year = t.year, month = t.month, day = t.day, hour = 12 })
+    if not ok2 or not IsNumber(noon) then return nil end
+    local keys = {}
+    for i = 1, 7 do keys[i] = DayKey(noon + (i - 1 - back) * DAY) end
+    return keys, back + 1
+end
+
+-- Reps done on one day; kind nil = every exercise.
+local function DayDone(key, kind)
+    local day = key and db.days[key]
+    if not day then return 0 end
+    if kind then return day[kind] end
+    local n = 0
+    for _, k in ipairs(KINDS) do n = n + day[k] end
+    return n
+end
+
+local function TodayDone(kind)
+    return DayDone(TodayKey(), kind)
+end
+
+local function WeekDone(kind)
+    local keys = WeekKeys()
+    if not keys then return 0 end
+    local n = 0
+    for _, key in ipairs(keys) do n = n + DayDone(key, kind) end
+    return n
+end
+
+local function LifetimeDone(kind)
+    if kind then return db.totals[kind].done end
+    local n = 0
+    for _, k in ipairs(KINDS) do n = n + db.totals[k].done end
+    return n
 end
 
 local function Record(kind, reps, done)
-    RollToday()
     local field = done and "done" or "skipped"
     db.totals[kind][field] = db.totals[kind][field] + reps
     charDB.totals[kind][field] = charDB.totals[kind][field] + reps
-    db.today.totals[kind][field] = db.today.totals[kind][field] + reps
+    local key = TodayKey()
+    if done and key then
+        db.days[key] = db.days[key] or SanitizeDay(nil)
+        db.days[key][kind] = db.days[key][kind] + reps
+        db.since = db.since or key
+    end
     if RefreshOptions then RefreshOptions() end
 end
 
-local function TodayDone()
-    RollToday()
-    local n = 0
-    for _, kind in ipairs(KINDS) do n = n + db.today.totals[kind].done end
-    return n
+-- "Dec 11, 2026" from "2026-12-11".
+local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+local function NiceDate(key)
+    local y, m, d = (key or ""):match("^(%d+)-(%d+)-(%d+)$")
+    if not y then return nil end
+    return (MONTHS[tonumber(m)] or m) .. " " .. tonumber(d) .. ", " .. y
 end
 
 -------------------------------------------------------------------------------
 -- The prompt card and its queue
 -------------------------------------------------------------------------------
--- queue entries: { kind, reps, events, reason }
-local queue = {}
 local card
 local cardMoving = false
 local pauseUntil = 0 -- no new prompts until (after login and loading screens)
@@ -669,6 +773,52 @@ end
 
 local ShowNext -- defined below
 local SetCardMoving -- defined below
+
+local READY_TEX = "Interface\\RaidFrame\\ReadyCheck-Ready"
+local NOT_READY_TEX = "Interface\\RaidFrame\\ReadyCheck-NotReady"
+local SINGLE_W, LIST_W = 420, 470
+local LIST_TOP, LIST_BOTTOM, ROW_GAP = 44, 48, 4
+local CUE_TOP = 84 -- where the instructions start on the single card
+
+-- Height of wrapped text, with a floor for clients that answer 0 before layout.
+local function TextHeight(fs, lines)
+    local h = fs:GetStringHeight()
+    if not IsNumber(h) or h < 1 then h = 12 * (lines or 3) end
+    return math.ceil(h)
+end
+
+local function QueueReps()
+    local n = 0
+    for _, e in ipairs(queue) do n = n + e.reps end
+    return n
+end
+
+local function DoneNote(entry)
+    if not db.chatNote then return end
+    Print(string.format("+%d %s. Today: %s reps. All time: %s %s.", entry.reps,
+        RepWord(entry.kind, entry.reps), FormatNumber(TodayDone()),
+        FormatNumber(db.totals[entry.kind].done), string.lower(EXERCISES[entry.kind].name)))
+end
+
+-- A small square button showing a texture (the ready-check tick or cross).
+local function CreateIconButton(parent, texture, color, tooltip)
+    local b = CreateFlatButton(parent, "", 26, 26)
+    b.hoverColor = color
+    b.tooltip = tooltip
+    local t = b:CreateTexture(nil, "ARTWORK")
+    t:SetSize(16, 16)
+    t:SetPoint("CENTER", b, "CENTER", 0, 0)
+    t:SetTexture(texture)
+    b.tex = t
+    return b
+end
+
+local function StyleGoodButton(b)
+    b.restColor = GOOD
+    b.hoverColor = GOOD
+    SetTexColor(b.borderTex, GOOD)
+    b.label:SetTextColor(GOOD[1], GOOD[2], GOOD[3])
+end
 
 local function CreateCard()
     local f = CreateFrame("Frame", "ForeverFitnessPrompt", UIParent)
@@ -688,7 +838,14 @@ local function CreateCard()
     stripe:SetWidth(4)
     SetTexColor(stripe, ACCENT)
 
-    local iconFrame = CreateFrame("Frame", nil, f)
+    ---------------------------------------------------------------------------
+    -- Single view: one exercise, big
+    ---------------------------------------------------------------------------
+    local single = CreateFrame("Frame", nil, f)
+    single:SetAllPoints(f)
+    f.singleView = single
+
+    local iconFrame = CreateFrame("Frame", nil, single)
     iconFrame:SetSize(50, 50)
     iconFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -14)
     AddBackdrop(iconFrame, PANEL_BORDER, PANEL_BORDER)
@@ -696,29 +853,32 @@ local function CreateCard()
     f.icon:SetPoint("TOPLEFT", iconFrame, "TOPLEFT", 1, -1)
     f.icon:SetPoint("BOTTOMRIGHT", iconFrame, "BOTTOMRIGHT", -1, 1)
 
-    f.title = CreateText(f, 20, ACCENT, "LEFT", "OUTLINE")
+    f.title = CreateText(single, 20, ACCENT, "LEFT", "OUTLINE")
     f.title:SetPoint("TOPLEFT", iconFrame, "TOPRIGHT", 12, -2)
-    f.reason = CreateText(f, 11, TEXT_MAIN)
+    f.reason = CreateText(single, 11, TEXT_MAIN)
     f.reason:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -5)
     f.reason:SetPoint("RIGHT", f, "RIGHT", -92, 0)
     f.reason:SetWordWrap(false)
-    f.cue = CreateText(f, 10, TEXT_DIM)
-    f.cue:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -72)
-    f.cue:SetPoint("RIGHT", f, "RIGHT", -92, 0)
-    f.cue:SetWordWrap(false)
+    local cueLine = single:CreateTexture(nil, "ARTWORK")
+    cueLine:SetHeight(1)
+    cueLine:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP + 8)
+    cueLine:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -CUE_TOP + 8)
+    cueLine:SetColorTexture(1, 1, 1, 0.08)
+    f.cueHead = CreateText(single, 10, ACCENT)
+    f.cueHead:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP)
+    f.cueHead:SetText("HOW TO")
+    f.cue = CreateText(single, 12, TEXT_MAIN)
+    f.cue:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -CUE_TOP - 16)
+    f.cue:SetWidth(SINGLE_W - 32)
+    f.cue:SetWordWrap(true)
+    if f.cue.SetJustifyV then f.cue:SetJustifyV("TOP") end
 
-    f.count = CreateText(f, 10, TEXT_DIM, "RIGHT")
-    f.count:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -8)
-
-    local done = CreateFlatButton(f, "Done", 70, 26)
+    local done = CreateFlatButton(single, "Done", 70, 26)
     done:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -24)
-    done.restColor = GOOD
-    SetTexColor(done.borderTex, GOOD)
-    done.hoverColor = GOOD
-    done.label:SetTextColor(GOOD[1], GOOD[2], GOOD[3])
+    StyleGoodButton(done)
     done.tooltip = "I did them. Adds them to your totals."
     f.doneButton = done
-    local skip = CreateFlatButton(f, "Skip", 70, 22)
+    local skip = CreateFlatButton(single, "Skip", 70, 22)
     skip:SetPoint("TOP", done, "BOTTOM", 0, -6)
     skip.hoverColor = DANGER
     skip.tooltip = "Not this time. Counted as skipped."
@@ -726,23 +886,75 @@ local function CreateCard()
 
     -- While it's being moved, either button just finishes the move.
     done:SetScript("OnClick", function()
-        if cardMoving then SetCardMoving(false) else Safe(function() f:Answer(true) end) end
+        if cardMoving then SetCardMoving(false) else Safe(function() f:Answer(1, true) end) end
     end)
     skip:SetScript("OnClick", function()
-        if cardMoving then SetCardMoving(false) else Safe(function() f:Answer(false) end) end
+        if cardMoving then SetCardMoving(false) else Safe(function() f:Answer(1, false) end) end
     end)
 
-    -- Hover the card for the full form tip.
-    f:SetScript("OnEnter", function(self)
-        if not self.kind then return end
-        local ex = EXERCISES[self.kind]
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:AddLine(ex.name, ACCENT[1], ACCENT[2], ACCENT[3])
-        GameTooltip:AddLine(ex.cue, 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    ---------------------------------------------------------------------------
+    -- Workout view: everything waiting, done in any order
+    ---------------------------------------------------------------------------
+    local list = CreateFrame("Frame", nil, f)
+    list:SetAllPoints(f)
+    list:Hide()
+    f.listView = list
 
+    f.listTitle = CreateText(list, 18, ACCENT, "LEFT", "OUTLINE")
+    f.listTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -12)
+    f.listTitle:SetText("WORKOUT")
+    f.listSub = CreateText(list, 11, TEXT_DIM, "RIGHT")
+    f.listSub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -16)
+
+    f.rows = {}
+    for i = 1, #KINDS do -- the queue holds at most one entry per exercise
+        local row = CreateFrame("Frame", nil, list)
+        row:SetWidth(LIST_W - 16)
+        row:EnableMouse(true)
+        local bg = row:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints(row)
+        SetTexColor(bg, ROW_BG)
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(28, 28)
+        row.icon:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -6)
+        row.name = CreateText(row, 13, TEXT_MAIN, "LEFT", "OUTLINE")
+        row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -6)
+        row.reason = CreateText(row, 10, TEXT_DIM)
+        row.reason:SetPoint("LEFT", row.name, "RIGHT", 8, 0)
+        row.reason:SetPoint("RIGHT", row, "RIGHT", -70, 0)
+        row.reason:SetWordWrap(false)
+        row.cue = CreateText(row, 11, { 0.80, 0.80, 0.82 })
+        row.cue:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -24)
+        row.cue:SetWidth(LIST_W - 16 - 42 - 68)
+        row.cue:SetWordWrap(true)
+        if row.cue.SetJustifyV then row.cue:SetJustifyV("TOP") end
+        row.skip = CreateIconButton(row, NOT_READY_TEX, DANGER, "Skip this one (counted as skipped).")
+        row.skip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -6)
+        row.done = CreateIconButton(row, READY_TEX, GOOD, "Done! Check it off.")
+        row.done:SetPoint("RIGHT", row.skip, "LEFT", -4, 0)
+        StyleGoodButton(row.done)
+        row.done:SetScript("OnClick", function() Safe(function() f:Answer(row.index, true) end) end)
+        row.skip:SetScript("OnClick", function() Safe(function() f:Answer(row.index, false) end) end)
+        f.rows[i] = row
+    end
+
+    local allDone = CreateFlatButton(list, "All done", 90, 24)
+    allDone:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 12)
+    StyleGoodButton(allDone)
+    allDone.tooltip = "I did the whole workout. Checks off everything."
+    allDone:SetScript("OnClick", function() Safe(function() f:AnswerAll(true) end) end)
+    f.allDoneButton = allDone
+    local skipAll = CreateFlatButton(list, "Skip all", 80, 24)
+    skipAll:SetPoint("LEFT", allDone, "RIGHT", 8, 0)
+    skipAll.hoverColor = DANGER
+    skipAll.tooltip = "Not now. Everything left is counted as skipped."
+    skipAll:SetScript("OnClick", function() Safe(function() f:AnswerAll(false) end) end)
+    f.skipAllButton = skipAll
+    local hint = CreateText(list, 10, TEXT_DIM, "RIGHT")
+    hint:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 19)
+    hint:SetText("Do them in any order.")
+
+    ---------------------------------------------------------------------------
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(self) if cardMoving then self:StartMoving() end end)
     f:SetScript("OnDragStop", function(self)
@@ -751,31 +963,86 @@ local function CreateCard()
         ApplyFramePosition(self, "promptPosition", "TOP", 0, -150)
     end)
 
-    function f:Fill(entry, index, total)
-        self.kind = entry.kind
+    function f:FillSingle(entry)
+        self.workout = false
+        self.listView:Hide()
+        self.singleView:Show()
         local ex = EXERCISES[entry.kind]
         SetIcon(self.icon, ex.icon)
         self.title:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
         self.reason:SetText(entry.reason or ex.when)
         self.cue:SetText(ex.cue)
-        self.count:SetText(total > 1 and (index .. " of " .. total) or "")
+        -- Grow to fit the whole instructions: no cut-off text, no scrolling.
+        self:SetSize(SINGLE_W, CUE_TOP + 16 + TextHeight(self.cue, 4) + 14)
     end
 
-    function f:Answer(didIt)
-        local entry = table.remove(queue, 1)
-        self:Hide()
+    function f:FillList()
+        self.workout = true
+        self.singleView:Hide()
+        self.listView:Show()
+        local n = #queue
+        self.listSub:SetText(n .. (n == 1 and " exercise" or " exercises") .. "  ·  " .. QueueReps() .. " reps")
+        local y = LIST_TOP
+        for i, row in ipairs(self.rows) do
+            local entry = queue[i]
+            row.index = i
+            if entry then
+                local ex = EXERCISES[entry.kind]
+                SetIcon(row.icon, ex.icon)
+                row.name:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
+                row.reason:SetText(entry.reason or ex.when)
+                row.cue:SetText(ex.cue)
+                local h = math.max(42, 24 + TextHeight(row.cue, 4) + 8)
+                row:SetHeight(h)
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", self, "TOPLEFT", 8, -y)
+                y = y + h + ROW_GAP
+                row:Show()
+            else
+                row:Hide()
+            end
+        end
+        self:SetSize(LIST_W, y - ROW_GAP + LIST_BOTTOM)
+    end
+
+    -- Two or more waiting: the workout list. It stays a list until it's empty,
+    -- so the last exercise doesn't jump back to the big card.
+    function f:Refill()
+        if #queue >= 2 or (self.workout and self:IsShown() and #queue >= 1) then
+            self:FillList()
+        else
+            self:FillSingle(queue[1])
+        end
+    end
+
+    function f:Answer(index, didIt)
+        local entry = table.remove(queue, index or 1)
         if not entry then return end
         Record(entry.kind, entry.reps, didIt)
-        if didIt and db.chatNote then
-            Print(string.format("+%d %s. Today: %s reps. All time: %s %s.", entry.reps,
-                RepWord(entry.kind, entry.reps), FormatNumber(TodayDone()),
-                FormatNumber(db.totals[entry.kind].done), string.lower(EXERCISES[entry.kind].name)))
-        end
-        if C_Timer and C_Timer.After then
-            C_Timer.After(0.3, function() Safe(ShowNext) end)
+        if didIt then DoneNote(entry) end
+        if #queue == 0 then
+            self.workout = false
+            self:Hide()
         else
-            ShowNext()
+            self:Refill()
         end
+        if RefreshOptions then RefreshOptions() end
+    end
+
+    function f:AnswerAll(didIt)
+        local reps, count = 0, #queue
+        while #queue > 0 do
+            local entry = table.remove(queue, 1)
+            Record(entry.kind, entry.reps, didIt)
+            reps = reps + entry.reps
+        end
+        self.workout = false
+        self:Hide()
+        if didIt and db.chatNote and count > 0 then
+            Print(string.format("workout done: %d exercises, +%d reps. Today: %s reps.",
+                count, reps, FormatNumber(TodayDone())))
+        end
+        if RefreshOptions then RefreshOptions() end
     end
     return f
 end
@@ -784,6 +1051,7 @@ ShowNext = function()
     if cardMoving then return end
     if not card then card = CreateCard() end
     if #queue == 0 then
+        card.workout = false
         card:Hide()
         return
     end
@@ -792,11 +1060,12 @@ ShowNext = function()
         return
     end
     local wasShown = card:IsShown()
-    card:Fill(queue[1], 1, #queue)
+    card:Refill()
     if not wasShown then
         card:Show()
         PlayPromptSound()
     end
+    if RefreshOptions then RefreshOptions() end
 end
 
 -- Adds a prompt. Same exercise already waiting: the reps add up on that card.
@@ -820,7 +1089,7 @@ SetCardMoving = function(on)
     if not card then card = CreateCard() end
     cardMoving = on and true or false
     if cardMoving then
-        card:Fill({ kind = "eat", reps = db.exercises.eat.reps, reason = "Drag me where you want me, then click Done." }, 1, 1)
+        card:FillSingle({ kind = "eat", reps = db.exercises.eat.reps, reason = "Drag me where you want me, then click Done." })
         card:Show()
     else
         card:Hide()
@@ -961,8 +1230,7 @@ local UpdateMinimapButton -- defined under Minimap button
 local function StatusText()
     if charDB.paused then return "|cff8f8f99Paused on this character.|r Nothing new is prompted." end
     local n = #queue
-    local today = TodayDone()
-    return "|cff52dc6bActive.|r Today: " .. FormatNumber(today) .. " reps" ..
+    return "|cff52dc6bActive.|r Today: " .. FormatNumber(TodayDone()) .. " reps" ..
         (n > 0 and ("   ·   " .. n .. " waiting") or "")
 end
 
@@ -974,9 +1242,13 @@ local function SetPaused(on)
         or "active on this character. Get moving!")
 end
 
+local DAY_LABELS = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
+local BAR_MAX = 58 -- pixels for the best day of the week
+
 local function CreateOptions()
     local version = GetVersion()
-    local f = CreateWindow("ForeverFitnessOptions", 540, 548, "optionsPosition", 30,
+    local W = 600
+    local f = CreateWindow("ForeverFitnessOptions", W, 640, "optionsPosition", 20,
         "Options" .. (version and ("   v" .. version) or ""))
     local controls = {}
     local function Track(c) controls[#controls + 1] = c; return c end
@@ -999,9 +1271,12 @@ local function CreateOptions()
     f.status = CreateText(f, 11, TEXT_DIM, "RIGHT")
     f.status:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -48)
 
-    -- Exercises table
+    ---------------------------------------------------------------------------
+    -- Exercises: on/off, reps, and today / this week / lifetime
+    ---------------------------------------------------------------------------
     CreateSectionHeader(f, "Exercises", -78)
-    local COL = { name = 16, when = 150, reps = 280, today = 370, total = 450 }
+    local COL = { name = 16, when = 150, reps = 266, today = 350, week = 414, life = 494 }
+    local NUM_W = { today = 56, week = 70, life = 90 }
     local function ColHead(text, x, justify, w)
         local fs = CreateText(f, 10, TEXT_DIM, justify)
         fs:SetPoint("TOPLEFT", f, "TOPLEFT", x, -96)
@@ -1011,20 +1286,27 @@ local function CreateOptions()
     ColHead("Exercise", COL.name + 22)
     ColHead("When you", COL.when)
     ColHead("Reps", COL.reps, "CENTER", 70)
-    ColHead("Today", COL.today, "RIGHT", 60)
-    ColHead("All time", COL.total, "RIGHT", 74)
+    ColHead("Today", COL.today, "RIGHT", NUM_W.today)
+    ColHead("This week", COL.week, "RIGHT", NUM_W.week)
+    ColHead("Lifetime", COL.life, "RIGHT", NUM_W.life)
+
+    local function NumberCell(x, w, y, size, color)
+        local fs = CreateText(f, size, color, "RIGHT")
+        fs:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
+        fs:SetWidth(w)
+        return fs
+    end
 
     f.rows = {}
+    local ROW = 28
     for i, kind in ipairs(KINDS) do
         local ex = EXERCISES[kind]
-        local y = -112 - (i - 1) * 30
-        local row = CreateFrame("Frame", nil, f)
-        row:SetPoint("TOPLEFT", f, "TOPLEFT", 10, y)
-        row:SetPoint("RIGHT", f, "RIGHT", -10, 0)
-        row:SetHeight(26)
+        local y = -112 - (i - 1) * ROW
         if i % 2 == 1 then
-            local bg = row:CreateTexture(nil, "BACKGROUND")
-            bg:SetAllPoints(row)
+            local bg = f:CreateTexture(nil, "BACKGROUND", nil, -6)
+            bg:SetPoint("TOPLEFT", f, "TOPLEFT", 10, y)
+            bg:SetPoint("RIGHT", f, "RIGHT", -10, 0)
+            bg:SetHeight(ROW - 2)
             SetTexColor(bg, ROW_BG)
         end
         local cb = CreateCheckbox(f, ex.name, function() return db.exercises[kind].on end,
@@ -1032,7 +1314,7 @@ local function CreateOptions()
             "Prompt " .. string.lower(ex.name) .. " when you " .. string.lower(ex.when) .. ".\n\n" .. ex.cue)
         cb:SetPoint("TOPLEFT", f, "TOPLEFT", COL.name, y - 4)
         Track(cb)
-        local icon = row:CreateTexture(nil, "ARTWORK")
+        local icon = f:CreateTexture(nil, "ARTWORK")
         icon:SetSize(18, 18)
         icon:SetPoint("LEFT", cb.label, "RIGHT", 6, 0)
         SetIcon(icon, ex.icon)
@@ -1044,116 +1326,187 @@ local function CreateOptions()
             "How many " .. string.lower(ex.name) .. " per prompt.\nShift-click to change by 5.")
         stepper:SetPoint("TOPLEFT", f, "TOPLEFT", COL.reps, y - 3)
         Track(stepper)
-        local today = CreateText(f, 12, TEXT_MAIN, "RIGHT")
-        today:SetPoint("TOPLEFT", f, "TOPLEFT", COL.today, y - 7)
-        today:SetWidth(60)
-        local total = CreateText(f, 12, ACCENT, "RIGHT")
-        total:SetPoint("TOPLEFT", f, "TOPLEFT", COL.total, y - 7)
-        total:SetWidth(74)
-        -- Hover a row's numbers for this character and skips.
+        local r = {
+            today = NumberCell(COL.today, NUM_W.today, y - 7, 12, TEXT_MAIN),
+            week = NumberCell(COL.week, NUM_W.week, y - 7, 12, TEXT_MAIN),
+            life = NumberCell(COL.life, NUM_W.life, y - 7, 12, ACCENT),
+        }
+        -- Hover the numbers for this character and skips.
         local hover = CreateFrame("Frame", nil, f)
         hover:SetPoint("TOPLEFT", f, "TOPLEFT", COL.today, y)
-        hover:SetSize(COL.total + 74 - COL.today, 26)
+        hover:SetSize(COL.life + NUM_W.life - COL.today, ROW - 2)
         hover:EnableMouse(true)
         hover:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:AddLine(ex.name, ACCENT[1], ACCENT[2], ACCENT[3])
-            GameTooltip:AddDoubleLine("Today", FormatNumber(db.today.totals[kind].done), 1, 1, 1, 1, 1, 1)
-            GameTooltip:AddDoubleLine("This character", FormatNumber(charDB.totals[kind].done), 1, 1, 1, 1, 1, 1)
-            GameTooltip:AddDoubleLine("All characters", FormatNumber(db.totals[kind].done), 1, 1, 1, 1, 1, 1)
-            GameTooltip:AddDoubleLine("Skipped (all characters)", FormatNumber(db.totals[kind].skipped),
+            GameTooltip:AddDoubleLine("Today", FormatNumber(TodayDone(kind)), 1, 1, 1, 1, 1, 1)
+            GameTooltip:AddDoubleLine("This week", FormatNumber(WeekDone(kind)), 1, 1, 1, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Lifetime, this character", FormatNumber(charDB.totals[kind].done), 1, 1, 1, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Lifetime, all characters", FormatNumber(LifetimeDone(kind)), 1, 1, 1, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Skipped, lifetime", FormatNumber(db.totals[kind].skipped),
                 TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3], TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
             GameTooltip:Show()
         end)
         hover:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        f.rows[kind] = { today = today, total = total }
+        f.rows[kind] = r
     end
 
-    -- Rules
-    CreateSectionHeader(f, "Rules", -270)
+    -- Totals row
+    local totalY = -112 - #KINDS * ROW - 2
+    local sep = f:CreateTexture(nil, "ARTWORK")
+    sep:SetHeight(1)
+    sep:SetPoint("TOPLEFT", f, "TOPLEFT", COL.today, totalY + 2)
+    sep:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+    sep:SetColorTexture(1, 1, 1, 0.15)
+    local allLabel = CreateText(f, 11, TEXT_DIM, "RIGHT")
+    allLabel:SetPoint("TOPRIGHT", f, "TOPLEFT", COL.today - 12, totalY - 6)
+    allLabel:SetText("All exercises")
+    f.totalRow = {
+        today = NumberCell(COL.today, NUM_W.today, totalY - 6, 13, TEXT_MAIN),
+        week = NumberCell(COL.week, NUM_W.week, totalY - 6, 13, TEXT_MAIN),
+        life = NumberCell(COL.life, NUM_W.life, totalY - 6, 13, ACCENT),
+    }
+
+    ---------------------------------------------------------------------------
+    -- This week: one bar per day, Monday to Sunday
+    ---------------------------------------------------------------------------
+    CreateSectionHeader(f, "This week", -296)
+    local base = -392 -- bottom of the bars
+    local colW = (W - 32) / 7
+    f.bars = {}
+    for i = 1, 7 do
+        local cx = 16 + (i - 0.5) * colW
+        local bar = f:CreateTexture(nil, "ARTWORK")
+        bar:SetWidth(36)
+        bar:SetPoint("BOTTOM", f, "TOPLEFT", cx, base)
+        local track = f:CreateTexture(nil, "BACKGROUND", nil, -6)
+        track:SetSize(36, BAR_MAX)
+        track:SetPoint("BOTTOM", f, "TOPLEFT", cx, base)
+        track:SetColorTexture(1, 1, 1, 0.03)
+        local count = CreateText(f, 11, TEXT_MAIN, "CENTER")
+        count:SetPoint("BOTTOM", bar, "TOP", 0, 3)
+        local label = CreateText(f, 10, TEXT_DIM, "CENTER")
+        label:SetPoint("TOP", f, "TOPLEFT", cx, base - 4)
+        label:SetText(DAY_LABELS[i])
+        f.bars[i] = { bar = bar, count = count, label = label }
+    end
+    f.weekSummary = CreateText(f, 11, TEXT_DIM)
+    f.weekSummary:SetPoint("TOPLEFT", f, "TOPLEFT", 16, base - 24)
+    f.weekSummary:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+
+    ---------------------------------------------------------------------------
+    -- Settings: rules on the left, the prompt on the right
+    ---------------------------------------------------------------------------
+    CreateSectionHeader(f, "Settings", -440)
     local eatCd = CreateSlider(f, "Push-ups at most every", 0, 30, 1,
         function(v) return v == 0 and "every time" or (v .. " min") end,
         function() return db.eatCooldown end, function(v) db.eatCooldown = v end,
         "Casters drink after nearly every fight. This limits push-up prompts to one per this many minutes.\nSet to 0 for every time you eat or drink.")
-    eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -290)
+    eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -460)
+    eatCd:SetWidth(250)
     Track(eatCd)
     local minutes = CreateSlider(f, "A dungeon counts after", 1, 60, 1, function(v) return v .. " min" end,
         function() return db.dungeonMinutes end, function(v) db.dungeonMinutes = v end,
         "Bird dogs come when you leave a dungeon alive, if you killed a boss there or stayed at least this long.\nDying and running back in doesn't end the run.")
-    minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 290, -290)
+    minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -504)
+    minutes:SetWidth(250)
     Track(minutes)
-    DbCheck("Raids count as dungeons", "raidsCount", 16, -336,
+    DbCheck("Raids count as dungeons", "raidsCount", 16, -548,
         "Leaving a raid gives bird dogs too, by the same rule as dungeons.")
-    DbCheck("Wait until combat ends", "hideInCombat", 290, -336,
-        "Hide the prompt during combat and bring it back when the fight is over.")
 
-    -- Prompt
-    CreateSectionHeader(f, "Prompt", -370)
-    DbCheck("Sound", "playSound", 16, -390, "Play the ready-check sound when a prompt appears.")
-    DbCheck("Chat line when done", "chatNote", 110, -390,
-        "After you click Done, print your new totals in chat (only you see it).")
-    DbCheck("Minimap button", "showMinimap", 290, -390,
+    DbCheck("Sound", "playSound", 316, -460, "Play the ready-check sound when a prompt appears.")
+    DbCheck("Chat line when done", "chatNote", 316, -482,
+        "After you check an exercise off, print your new totals in chat (only you see it).")
+    DbCheck("Wait until combat ends", "hideInCombat", 316, -504,
+        "Hide the prompt during combat and bring it back, with everything that came up, when the fight is over.")
+    DbCheck("Minimap button", "showMinimap", 316, -526,
         "Show the Forever Fitness button on the minimap.\nYou can also type /fitness minimap.",
         function() UpdateMinimapButton() end)
 
     local move = CreateFlatButton(f, "Move prompt", 104, 22)
-    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -420)
+    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -580)
     move.tooltip = "Show the prompt so you can drag it where you want it."
     move:SetScript("OnClick", function() SetCardMoving(not cardMoving) end)
     f.moveButton = move
     local test = CreateFlatButton(f, "Test prompt", 96, 22)
     test:SetPoint("LEFT", move, "RIGHT", 8, 0)
-    test.tooltip = "Show a sample prompt. Done and Skip on it count like a real one."
+    test.tooltip = "Show a sample prompt. Checking it off counts like a real one."
     test:SetScript("OnClick", function() SlashCmdList.FOREVERFITNESS("test") end)
+    local testWorkout = CreateFlatButton(f, "Test workout", 100, 22)
+    testWorkout:SetPoint("LEFT", test, "RIGHT", 8, 0)
+    testWorkout.tooltip = "Show a sample workout with three exercises waiting."
+    testWorkout:SetScript("OnClick", function() SlashCmdList.FOREVERFITNESS("test workout") end)
     local reset = CreateFlatButton(f, "Reset totals", 104, 22)
-    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -420)
+    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -580)
     reset.hoverColor = DANGER
-    reset.tooltip = "Set every total back to zero, for all characters.\nClick twice to confirm."
+    reset.tooltip = "Set every total and the week history back to zero, for all characters.\nClick twice to confirm."
+    local function Disarm()
+        reset.armed = nil
+        reset.label:SetText("Reset totals")
+        reset:SetWidth(104)
+    end
     reset:SetScript("OnClick", function(self)
         if not self.armed then
             self.armed = true
             self.label:SetText("Sure? Click again")
             self:SetWidth(124)
-            if C_Timer and C_Timer.After then
-                C_Timer.After(4, function()
-                    self.armed = nil
-                    self.label:SetText("Reset totals")
-                    self:SetWidth(104)
-                end)
-            end
+            if C_Timer and C_Timer.After then C_Timer.After(4, Disarm) end
             return
         end
-        self.armed = nil
-        self.label:SetText("Reset totals")
-        self:SetWidth(104)
+        Disarm()
         db.totals = SanitizeTotals(nil)
-        db.today = { date = TodayString(), totals = SanitizeTotals(nil) }
+        db.days = {}
+        db.since = nil
         charDB.totals = SanitizeTotals(nil)
         Print("totals reset to zero.")
         RefreshOptions()
     end)
 
-    f.footer = CreateText(f, 10, TEXT_DIM)
-    f.footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 40)
-    f.footer:SetPoint("RIGHT", f, "RIGHT", -16, 0)
-    f.footer:SetText("Hover a row's numbers for this character's totals and skips.\n" ..
-        "Not a doctor: stop if anything hurts, and scale the reps to suit you.")
-    local cmds = CreateText(f, 10, TEXT_DIM)
-    cmds:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 14)
-    cmds:SetText("/fitness help for commands")
+    local footer = CreateText(f, 10, TEXT_DIM)
+    footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 14)
+    footer:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+    footer:SetText("/fitness help for commands   ·   Not medical advice: stop if anything hurts, and pick reps that suit you.")
 
     function f:Refresh()
-        RollToday()
         self.status:SetText(StatusText())
         self.moveButton.label:SetText(cardMoving and "Done" or "Move prompt")
         for _, kind in ipairs(KINDS) do
             local r = self.rows[kind]
-            r.today:SetText(FormatNumber(db.today.totals[kind].done))
-            r.total:SetText(FormatNumber(db.totals[kind].done))
-            local on = db.exercises[kind].on
-            r.total:SetAlpha(on and 1 or 0.5)
-            r.today:SetAlpha(on and 1 or 0.5)
+            r.today:SetText(FormatNumber(TodayDone(kind)))
+            r.week:SetText(FormatNumber(WeekDone(kind)))
+            r.life:SetText(FormatNumber(LifetimeDone(kind)))
+            local a = db.exercises[kind].on and 1 or 0.5
+            r.today:SetAlpha(a); r.week:SetAlpha(a); r.life:SetAlpha(a)
         end
+        self.totalRow.today:SetText(FormatNumber(TodayDone()))
+        self.totalRow.week:SetText(FormatNumber(WeekDone()))
+        self.totalRow.life:SetText(FormatNumber(LifetimeDone()))
+
+        local keys, todayIndex = WeekKeys()
+        local best = 0
+        for i = 1, 7 do
+            local n = keys and DayDone(keys[i]) or 0
+            if n > best then best = n end
+        end
+        for i, b in ipairs(self.bars) do
+            local n = keys and DayDone(keys[i]) or 0
+            local future = todayIndex and i > todayIndex
+            local h = (best > 0 and n > 0) and math.max(3, math.floor(BAR_MAX * n / best + 0.5)) or 2
+            b.bar:SetHeight(h)
+            if i == todayIndex then
+                SetTexColor(b.bar, ACCENT)
+                b.label:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
+            else
+                b.bar:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], future and 0.12 or 0.55)
+                b.label:SetTextColor(TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
+            end
+            b.count:SetText((n > 0) and FormatNumber(n) or (future and "" or "0"))
+        end
+        local skipped = 0
+        for _, kind in ipairs(KINDS) do skipped = skipped + db.totals[kind].skipped end
+        self.weekSummary:SetText(string.format("This week: |cffffffff%s reps|r   ·   Lifetime: |cffff7d0a%s reps|r%s   ·   Skipped: %s",
+            FormatNumber(WeekDone()), FormatNumber(LifetimeDone()),
+            db.since and (" since " .. NiceDate(db.since)) or "", FormatNumber(skipped)))
         for _, c in ipairs(controls) do c:Refresh() end
     end
     f:SetScript("OnShow", function(self) self:Refresh() end)
@@ -1298,13 +1651,13 @@ local TEST_ALIASES = {
 }
 
 local function PrintStats()
-    RollToday()
-    Print("your totals (today / this character / all characters):")
+    Print("your reps (today / this week / lifetime, all characters):")
     for _, kind in ipairs(KINDS) do
         print(string.format("  %s: %s / %s / %s", EXERCISES[kind].name,
-            FormatNumber(db.today.totals[kind].done), FormatNumber(charDB.totals[kind].done),
-            FormatNumber(db.totals[kind].done)))
+            FormatNumber(TodayDone(kind)), FormatNumber(WeekDone(kind)), FormatNumber(LifetimeDone(kind))))
     end
+    print(string.format("  All: %s / %s / %s%s", FormatNumber(TodayDone()), FormatNumber(WeekDone()),
+        FormatNumber(LifetimeDone()), db.since and ("   (since " .. NiceDate(db.since) .. ")") or ""))
 end
 
 local function PrintHelp()
@@ -1313,6 +1666,7 @@ local function PrintHelp()
     print("  /fitness stats - print your totals in chat")
     print("  /fitness on | off - resume or pause on this character")
     print("  /fitness test [eat | flight | quest | dungeon | death] - show a sample prompt")
+    print("  /fitness test workout - show a sample workout (several exercises waiting)")
     print("  /fitness clear - drop every waiting prompt (not counted)")
     print("  /fitness minimap - show or hide the minimap button")
     print("  /fitness reset - reset window and prompt positions")
@@ -1337,6 +1691,10 @@ SlashCmdList.FOREVERFITNESS = function(msg)
         SetPaused(false)
     elseif cmd == "off" or cmd == "pause" then
         SetPaused(true)
+    elseif cmd == "test" and (arg == "workout" or arg == "queue") then
+        Enqueue("quest", "Test: you turned in a quest.", "Test: %d quests turned in.")
+        Enqueue("eat", "Test: you sat down to eat.", "Test: you ate %d times.")
+        Enqueue("death", "Test: you died.", "Test: you died %d times.")
     elseif cmd == "test" then
         local kind = TEST_ALIASES[arg] or KINDS[math.random(#KINDS)]
         Enqueue(kind, "Test: " .. string.lower(EXERCISES[kind].when), "Test: %d waiting.")
@@ -1374,7 +1732,6 @@ end
 
 local function Initialize()
     LoadSaved()
-    RollToday()
     hasQuestTurnedIn = TryRegister("QUEST_TURNED_IN")
     if not hasQuestTurnedIn and type(ERR_QUEST_COMPLETE_S) == "string" then
         QUEST_DONE_PATTERN = "^" .. ERR_QUEST_COMPLETE_S:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)") .. "$"
@@ -1393,10 +1750,18 @@ local function Initialize()
 end
 
 local handlers = {
-    PLAYER_ENTERING_WORLD = function()
+    PLAYER_ENTERING_WORLD = function(isLogin, isReload)
         pauseUntil = Now() + 3
         Baseline()
         CheckInstance()
+        -- Exercises still waiting from before a /reload or logout come back.
+        if (isLogin or isReload) and #queue > 0 and C_Timer and C_Timer.After then
+            C_Timer.After(4, function()
+                if #queue == 0 then return end
+                Print(#queue .. (#queue == 1 and " exercise is" or " exercises are") .. " still waiting from last time.")
+                Safe(ShowNext)
+            end)
+        end
         if not charDB.hinted then
             charDB.hinted = true
             if C_Timer and C_Timer.After then
