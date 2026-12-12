@@ -813,11 +813,20 @@ function CheckGoal()
     db.goalDay = key
     local stats = ActivityStats()
     local streak = stats and stats.streak or 0
-    Notice.Toast(MEDIA .. "icon", "Daily goal reached: " .. FormatNumber(today) .. " reps!",
-        streak > 1 and (streak .. " days in a row. Keep it going.") or "Nice work today.", nil, 6)
+    local rest = db.restAfterGoal
+    local sub = streak > 1 and (streak .. " days in a row. Keep it going.") or "Nice work today."
+    if rest then sub = "Resting until midnight. Click to keep going." end
+    Notice.Toast(MEDIA .. "icon", "Daily goal reached: " .. FormatNumber(today) .. " reps!", sub,
+        rest and function() OpenOptions(); options:ShowPage("settings") end or nil, rest and 10 or 6)
     PlayPromptSound()
     Print("daily goal reached: " .. FormatNumber(today) .. " of " .. FormatNumber(goal) .. " reps today." ..
-        (streak > 1 and (" " .. streak .. "-day streak.") or ""))
+        (streak > 1 and (" " .. streak .. "-day streak.") or "") ..
+        (rest and " That's it for today: nothing pops up until midnight, then prompts start again as normal. To keep going now, type /fitness rest." or ""))
+end
+
+-- Goal met today and "Rest after daily goal" on: nothing new pops up until tomorrow.
+function GoalRest()
+    return db.restAfterGoal and db.dailyGoal > 0 and TodayDone() >= db.dailyGoal
 end
 
 -- "40 / 100" when there's a goal, else "40".

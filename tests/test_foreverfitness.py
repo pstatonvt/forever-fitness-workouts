@@ -48,7 +48,7 @@ function DayKeyNow() return os.date("%Y-%m-%d", time()) end
 """
 
 
-def session(saved_lua=""):
+def session(saved_lua="", rest=False):
     lua = lua51.LuaRuntime(unpack_returned_tuples=True)
     scenario = lua.execute("return " + SCENARIO)
     lua.eval("function(h, t, s) local f = assert(loadfile(h)); f(t, s) end")(HARNESS, TOC, scenario)
@@ -58,6 +58,8 @@ def session(saved_lua=""):
     g = lua.globals()
     g.Login()
     g.Tick(40)  # past the 3 s login quiet time
+    if not rest:  # most sections count well past the default goal of 100 reps
+        g.ForeverFitnessDB.restAfterGoal = False
     return lua, g
 
 
@@ -981,6 +983,7 @@ o12 = g12.ForeverFitnessOptions
 check("week chart shows the goal line", o12.goalLine.IsShown(o12.goalLine) and o12.goalLabel._text == "goal 30")
 check("status shows progress toward the goal", "40 / 30" in o12.status._text)
 o12.Hide(o12)
+db12.restAfterGoal = False  # the rest of this section wants prompts after the goal
 
 # Snooze
 g12.RunSlash("/fitness snooze 30")
@@ -1072,6 +1075,50 @@ imp13 = db13.imported.oldpc001
 check("an export from 1.5.0 (five exercises) imports", imp13 is not None and imp13.totals.death.done == 10
       and imp13.totals.level.done == 0)
 all_errors += errors(g13)
+
+# ---------------------------------------------------------------------------
+# 19. 1.7.0: rest after the daily goal.
+lua14, g14 = session(rest=True)
+db14, cdb14 = g14.ForeverFitnessDB, g14.ForeverFitnessCharDB
+check("rest after goal is on by default", db14.restAfterGoal is True)
+db14.dailyGoal = 10
+db14.stretchMinutes = 15
+g14.Fire("PLAYER_LEVEL_UP", 12)
+g14.Tick(2)
+answer(g14, done=False)  # one in the skipped pile, so the hourly reminder has something to say
+g14.RunSlash("/fitness test eat")
+g14.Tick(2)
+answer(g14)
+t14 = g14.ForeverFitnessToast
+check("goal reached: the notice says resting until midnight", "midnight" in t14.sub._text)
+check("goal reached: chat says it starts again as normal", any("start again as normal" in l for l in chat(g14)))
+g14.Fire("QUEST_TURNED_IN", 600, 0, 0)
+g14.Tick(2)
+check("after the goal: no prompt and nothing saved", not card_shown(g14) and len(lua_list(cdb14.skipped)) == 1)
+g14.RunSlash("/fitness")
+o14 = g14.ForeverFitnessOptions
+check("status says resting until midnight", "Resting until midnight" in o14.status._text)
+o14.Hide(o14)
+lua14.execute("NOW = NOW + 2 * 3600")
+g14.Tick(4)
+check("after the goal: no hourly reminder and no stretch break",
+      not any("reminder:" in l for l in chat(g14)) and not (g14.ForeverFitnessStretch and g14.ForeverFitnessStretch.IsShown(g14.ForeverFitnessStretch)))
+# Tomorrow: back to normal, with nothing to turn on.
+lua14.execute("NOW = NOW + 24 * 3600")
+g14.Tick(4)
+g14.Fire("QUEST_TURNED_IN", 601, 0, 0)
+g14.Tick(2)
+check("next day: prompts start again as normal", card_shown(g14) and db14.restAfterGoal is True)
+g14.Tick(2)
+answer(g14)
+# Turned off: prompts keep coming after the goal.
+g14.RunSlash("/fitness rest")
+check("/fitness rest turns it off", db14.restAfterGoal is False and any("Keep going" in l for l in chat(g14)))
+g14.Fire("QUEST_TURNED_IN", 602, 0, 0)
+g14.Tick(2)
+check("setting off: prompts keep coming after the goal", card_shown(g14))
+answer(g14)
+all_errors += errors(g14)
 
 # ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)

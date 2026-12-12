@@ -140,7 +140,11 @@ function Stretch.Tick()
     local now = Now()
     if not Stretch.lastAt then Stretch.lastAt = now end -- the clock starts at login
     if not Stretch.pending and db.stretchMinutes > 0 and now - Stretch.lastAt >= db.stretchMinutes * 60 then
-        Stretch.pending = { mode = "break", list = DESK_BREAK }
+        if GoalRest() then
+            Stretch.lastAt = now -- resting for today; the clock starts over
+        else
+            Stretch.pending = { mode = "break", list = DESK_BREAK }
+        end
     end
     if Stretch.pending and Stretch.CanShow() then
         local p = Stretch.pending

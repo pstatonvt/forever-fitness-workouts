@@ -15,6 +15,7 @@ seenQuests = {}     -- [questID] = GetTime(), so one turn-in counts once
 function Allowed(kind, ignoreQuiet)
     if charDB.paused then return false end
     if not db.exercises[kind].on then return false end
+    if GoalRest() then return false end -- today's goal is done
     if not ignoreQuiet and Now() < pauseUntil then return false end
     return true
 end
@@ -355,7 +356,7 @@ function Notice.CheckReminder()
     local t = Now()
     if not Notice.nextAt then Notice.nextAt = t + Notice.EVERY end
     if t < Notice.nextAt then return end
-    if not db.hourlyReminder or charDB.paused or #pile + #queue == 0
+    if not db.hourlyReminder or charDB.paused or GoalRest() or #pile + #queue == 0
         or (card and card:IsShown()) or (Notice.summary and Notice.summary:IsShown()) then
         Notice.nextAt = t + Notice.EVERY -- nothing to remind about, or it's already on screen
         return

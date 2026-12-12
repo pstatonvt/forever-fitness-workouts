@@ -25,6 +25,7 @@ Real exercise for in-game moments, made for **WoW Forever**. In game the addon i
 - **Hourly reminder.** If workouts are still waiting in your queue, a small notice reminds you once an hour (not mid-dungeon or mid-fight). Click it to start. Turn it off in the options or with `/fitness reminder`.
 - **Stretching, at the right times.** Static stretches work best when your muscles are warm, so after a workout of 30 reps or more you get a **cool-down** with stretches for the muscles you just used (squats: quads and hamstrings; push-ups: chest and triceps; core work: a gentle cobra; jumping jacks: calves). And after an hour of play (adjustable, or off), a **stretch break** for what sitting tightens: neck, chest, hips and wrists. Each stretch is a 20-30 second hold per side, about 3 minutes in all, and **Start** runs a guided timer with a sound when it's time to switch. Never before a fight or mid-dungeon.
 - **Daily goal.** Aim for a number of reps a day (100 by default, or off). The week chart shows it as a line, the window shows today's progress toward it, and you get a small celebration the first time you reach it each day.
+- **Rest after your goal.** Once you reach the daily goal, nothing new pops up for the rest of the day: no prompts, no hourly reminder, no stretch breaks. At midnight everything starts again as normal. On by default; turn off "Rest after daily goal" in Settings (or type `/fitness rest`) to keep getting prompts after your goal.
 - **Snooze.** Raid night? **Snooze 1 hour** (or shift-click the minimap button, or `/fitness snooze 30`): nothing pops up, and prompts are saved for later without counting as skipped. When it ends, a notice tells you what's waiting.
 - **Nothing gets lost.** Exercises still waiting survive a `/reload` or logout and come back when you log in.
 - **Waits for combat to end.** Nothing pops up mid-fight; everything that came up during the fight is waiting afterwards.
@@ -49,6 +50,7 @@ Real exercise for in-game moments, made for **WoW Forever**. In game the addon i
 - `/fitness clear skipped`: let your skipped workouts go (they stay counted as skipped)
 - `/fitness minimap`: show or hide the minimap button
 - `/fitness reminder`: turn the hourly reminder on or off
+- `/fitness rest`: turn "Rest after daily goal" on or off
 - `/fitness export` / `/fitness import`: carry your progress to another computer
 - `/fitness snooze [minutes | off]`: nothing pops up for a while (default an hour)
 - `/fitness stretch`: a stretch break right now

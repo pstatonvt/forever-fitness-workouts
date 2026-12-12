@@ -110,12 +110,13 @@ DEFAULTS = {
     holdInDungeons = true, -- inside dungeons, raids and battlegrounds, prompts go to the skipped pile
     hourlyReminder = true, -- once an hour, a reminder when workouts are waiting
     dailyGoal = 100,       -- reps a day to aim for (0 = no goal)
+    restAfterGoal = true,  -- once today's goal is met, no more prompts, reminders or stretch breaks today
     stretchMinutes = 60,   -- a stretch break after this long playing (0 = never)
     cooldownStretch = true, -- after a real workout, offer a cool-down stretch
     activityView = "week", -- "week" bars or the "year" calendar in the window
 }
 BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons",
-    "hourlyReminder", "cooldownStretch" }
+    "hourlyReminder", "cooldownStretch", "restAfterGoal" }
 LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 }, dailyGoal = { 0, 1000 }, stretchMinutes = { 0, 180 } }
 REPS_MIN, REPS_MAX, REPS_DEFAULT = 1, 100, 10
 QUEUE_MAX_REPS = 500

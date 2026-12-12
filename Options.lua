@@ -16,6 +16,10 @@ function StatusText()
         return "|cffffb000Snoozed|r for " .. math.ceil(snooze / 60) .. " more min. Today: " .. TodayProgress() .. " reps" ..
             (#pile > 0 and ("   ·   " .. #pile .. " saved") or "")
     end
+    if GoalRest() then
+        return "|cff52dc6bGoal reached.|r Resting until midnight. Today: " .. TodayProgress() .. " reps" ..
+            (#pile > 0 and ("   ·   " .. #pile .. " skipped") or "")
+    end
     return "|cff52dc6bActive.|r Today: " .. TodayProgress() .. " reps" ..
         (n > 0 and ("   ·   " .. n .. " waiting") or "") ..
         (#pile > 0 and ("   ·   " .. #pile .. " skipped") or "")
@@ -506,6 +510,9 @@ function CreateOptions()
     Track(breaks)
     DbCheck("Cool-down stretch after workouts", "cooldownStretch", 16, -308,
         "After a workout of 30 reps or more, stretches for the muscles you just used, while they're warm (the best time to stretch).")
+    DbCheck("Rest after daily goal", "restAfterGoal", 16, -330,
+        "Once you reach your daily goal, nothing new pops up for the rest of the day: no prompts, no hourly reminder, no stretch breaks. At midnight (your computer's clock) everything starts again as normal; nothing to turn back on.\nTurn this off to keep getting prompts after your goal. Also: /fitness rest.",
+        function() if UpdateMinimapButton then UpdateMinimapButton() end end)
     local snooze = CreateFlatButton(sp, "Snooze 1 hour", 120, 22)
     snooze:SetPoint("TOPLEFT", f, "TOPLEFT", 316, -304)
     snooze.tooltip = "Nothing pops up for an hour: prompts are saved to your skipped workouts (not counted as skipped).\nAlso: /fitness snooze 30, /fitness snooze off, or shift-click the minimap button."
@@ -516,9 +523,9 @@ function CreateOptions()
     stretchNow.tooltip = "Start a stretch break right now."
     stretchNow:SetScript("OnClick", function() Safe(Stretch.Show, "break", DESK_BREAK) end)
 
-    CreateSectionHeader(sp, "Prompt and progress", -344)
+    CreateSectionHeader(sp, "Prompt and progress", -366)
     local move = CreateFlatButton(sp, "Move prompt", 104, 22)
-    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -364)
+    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -386)
     move.tooltip = "Show the prompt so you can drag it where you want it.\nYou can also drag the prompt itself any time it's up; it remembers where you leave it."
     move:SetScript("OnClick", function() SetCardMoving(not cardMoving) end)
     f.moveButton = move
@@ -535,10 +542,10 @@ function CreateOptions()
     resetPos.tooltip = "Put the prompt back in its starting place, at the top middle of the screen."
     resetPos:SetScript("OnClick", function() Safe(ResetPromptPosition) end)
     local shareLabel = CreateText(sp, 11, TEXT_DIM)
-    shareLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -404)
+    shareLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -426)
     shareLabel:SetText("Another computer?")
     local export = CreateFlatButton(sp, "Export progress", 120, 22)
-    export:SetPoint("TOPLEFT", f, "TOPLEFT", 130, -400)
+    export:SetPoint("TOPLEFT", f, "TOPLEFT", 130, -422)
     export:SetScript("OnClick", function() Safe(Sync.Open, "export") end)
     f.exportButton = export
     local import = CreateFlatButton(sp, "Import progress", 120, 22)
@@ -564,7 +571,7 @@ function CreateOptions()
     import:SetScript("OnEnter", function(self) SetTexColor(self.borderTex, ACCENT); ShareTip(self, "Import progress") end)
 
     local reset = CreateFlatButton(sp, "Reset totals", 104, 22)
-    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -364)
+    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -386)
     reset.hoverColor = DANGER
     reset.tooltip = "Set every total and the activity history back to zero, for all characters\n(imported progress from other computers too).\nClick twice to confirm."
     local function Disarm()

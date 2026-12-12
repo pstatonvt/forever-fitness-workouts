@@ -42,6 +42,7 @@ function PrintHelp()
     print("  /fitness clear skipped - let your skipped workouts go (they stay counted as skipped)")
     print("  /fitness minimap - show or hide the minimap button")
     print("  /fitness reminder - turn the hourly reminder on or off")
+    print("  /fitness rest - turn on or off: no prompts after you reach your daily goal")
     print("  /fitness export | import - carry your progress to another computer")
     print("  /fitness snooze [minutes | off] - nothing pops up for a while (default 60 min)")
     print("  /fitness stretch - a stretch break now")
@@ -102,6 +103,12 @@ SlashCmdList.FOREVERFITNESS = function(msg)
         Sync.Open("export")
     elseif cmd == "import" then
         Sync.Open("import")
+    elseif cmd == "rest" or cmd == "keepgoing" then
+        db.restAfterGoal = not db.restAfterGoal
+        RefreshOptions()
+        if UpdateMinimapButton then UpdateMinimapButton() end
+        Print(db.restAfterGoal and "rest after daily goal on: once you reach your goal, nothing pops up until tomorrow."
+            or "rest after daily goal off: prompts keep coming after your goal. Keep going!")
     elseif cmd == "reminder" or cmd == "reminders" then
         db.hourlyReminder = not db.hourlyReminder
         RefreshOptions()
