@@ -15,6 +15,7 @@ TEST_ALIASES = {
     quest = "quest", squats = "quest",
     dungeon = "dungeon", raid = "dungeon", birddogs = "dungeon",
     death = "death", die = "death", deadbugs = "death",
+    level = "level", levelup = "level", jacks = "level", jumpingjacks = "level",
 }
 
 function PrintStats()
@@ -25,6 +26,8 @@ function PrintStats()
     end
     print(string.format("  All: %s / %s / %s%s", FormatNumber(TodayDone()), FormatNumber(WeekDone()),
         FormatNumber(LifetimeDone()), Sync.Since() and ("   (since " .. NiceDate(Sync.Since()) .. ")") or ""))
+    print(string.format("  Daily goal: %s.   Stretches done: %s.",
+        db.dailyGoal > 0 and (TodayProgress() .. " reps today") or "off", FormatNumber(db.stretchDone)))
 end
 
 function PrintHelp()
@@ -32,7 +35,7 @@ function PrintHelp()
     print("  /fitness - open the options and totals window")
     print("  /fitness stats - print your totals in chat")
     print("  /fitness on | off - resume or pause on this character")
-    print("  /fitness test [eat | flight | quest | dungeon | death] - show a sample prompt")
+    print("  /fitness test [eat | flight | quest | dungeon | death | level] - show a sample prompt")
     print("  /fitness test workout - show a sample workout (several exercises waiting)")
     print("  /fitness skipped - do all your skipped workouts now, as one workout")
     print("  /fitness clear - drop every waiting prompt (not counted)")
@@ -40,6 +43,8 @@ function PrintHelp()
     print("  /fitness minimap - show or hide the minimap button")
     print("  /fitness reminder - turn the hourly reminder on or off")
     print("  /fitness export | import - carry your progress to another computer")
+    print("  /fitness snooze [minutes | off] - nothing pops up for a while (default 60 min)")
+    print("  /fitness stretch - a stretch break now")
     print("  /fitness reset - reset window and prompt positions")
 end
 
@@ -85,6 +90,14 @@ SlashCmdList.FOREVERFITNESS = function(msg)
         UpdateMinimapButton()
         RefreshOptions()
         Print(db.showMinimap and "minimap button shown." or "minimap button hidden. Type /fitness minimap to bring it back.")
+    elseif cmd == "snooze" then
+        if arg == "off" or arg == "end" or arg == "stop" then
+            if SnoozeLeft() then EndSnooze() else Print("not snoozed.") end
+        else
+            Snooze(tonumber(arg) or 60)
+        end
+    elseif cmd == "stretch" then
+        Stretch.Show("break", DESK_BREAK)
     elseif cmd == "export" or cmd == "share" then
         Sync.Open("export")
     elseif cmd == "import" then
@@ -121,7 +134,7 @@ function Initialize()
         QUEST_DONE_PATTERN = "^" .. ERR_QUEST_COMPLETE_S:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)") .. "$"
         TryRegister("CHAT_MSG_SYSTEM")
     end
-    for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_DEAD", "PLAYER_ALIVE",
+    for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_DEAD", "PLAYER_LEVEL_UP", "PLAYER_ALIVE",
         "PLAYER_UNGHOST", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "ENCOUNTER_END", "BOSS_KILL",
         "GROUP_ROSTER_UPDATE" }) do
         TryRegister(e)
@@ -168,6 +181,7 @@ handlers = {
         UpdateHold()
     end,
     PLAYER_DEAD = function() OnDied() end,
+    PLAYER_LEVEL_UP = function(level) OnLevelUp(level) end,
     GROUP_ROSTER_UPDATE = function()
         -- Wait a moment: the roster can read empty for an instant while it changes.
         if C_Timer and C_Timer.After then
@@ -190,6 +204,7 @@ handlers = {
     end,
     BOSS_KILL = function(_, encounterName) OnBossKilled(encounterName) end,
     PLAYER_REGEN_DISABLED = function()
+        Stretch.OnCombat()
         if db.hideInCombat and card and card:IsShown() and not cardMoving then card:Hide() end
     end,
     PLAYER_REGEN_ENABLED = function()

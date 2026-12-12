@@ -13,6 +13,7 @@ ADDON_TITLE = "Forever Fitness"
 --   turn in a quest   -> squats
 --   finish a dungeon  -> bird dogs
 --   die               -> dead bugs
+--   level up          -> jumping jacks
 --
 -- Client notes (Forever, 12.x engine):
 --  * COMBAT_LOG_EVENT_UNFILTERED is forbidden on this client: never named here.
@@ -42,7 +43,7 @@ TEXT_DIM = { 0.58, 0.58, 0.62 }
 -------------------------------------------------------------------------------
 -- Exercises
 -------------------------------------------------------------------------------
-KINDS = { "eat", "flight", "quest", "dungeon", "death" }
+KINDS = { "eat", "flight", "quest", "dungeon", "death", "level" }
 
 EXERCISES = {
     eat = {
@@ -70,6 +71,11 @@ EXERCISES = {
         icon = "Interface\\Icons\\Ability_Rogue_FeignDeath",
         cue = "Lie on your back, arms pointing at the ceiling, knees bent at 90 degrees above your hips. Gently flatten your lower back into the floor and keep it there the whole time. Breathe out as you slowly lower one arm behind your head and the opposite leg toward the floor, only as far as your back stays flat, then return and switch. Too hard? Keep the knee bent and just tap your heel to the floor. Each side counts as one.",
     },
+    level = {
+        name = "Jumping jacks", one = "jumping jack", when = "Level up", reps = 20,
+        icon = "Interface\\Icons\\Ability_Rogue_Sprint",
+        cue = "Stand tall, feet together, arms by your sides. Jump your feet out a little wider than your shoulders while your arms swing out and up overhead, then jump back to the start. Land softly on the balls of your feet with knees slightly bent. Easier on the joints: step one foot out at a time instead of jumping (step jacks), arms the same. A celebration: keep it light and springy.",
+    },
 }
 
 -- One color per exercise for the day breakdown, stacked in KINDS order (checked
@@ -80,6 +86,7 @@ KIND_COLORS = {
     quest = { 0.000, 0.659, 0.533 },   -- aqua
     dungeon = { 0.824, 0.557, 0.020 }, -- yellow
     death = { 0.886, 0.302, 0.545 },   -- magenta
+    level = { 0.039, 0.675, 0.137 },   -- green
 }
 
 -- Buff names that mean "eating or drinking". Localized names come from the spells
@@ -102,11 +109,14 @@ DEFAULTS = {
     minimapAngle = 200,
     holdInDungeons = true, -- inside dungeons, raids and battlegrounds, prompts go to the skipped pile
     hourlyReminder = true, -- once an hour, a reminder when workouts are waiting
+    dailyGoal = 100,       -- reps a day to aim for (0 = no goal)
+    stretchMinutes = 60,   -- a stretch break after this long playing (0 = never)
+    cooldownStretch = true, -- after a real workout, offer a cool-down stretch
     activityView = "week", -- "week" bars or the "year" calendar in the window
 }
 BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons",
-    "hourlyReminder" }
-LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 } }
+    "hourlyReminder", "cooldownStretch" }
+LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 }, dailyGoal = { 0, 1000 }, stretchMinutes = { 0, 180 } }
 REPS_MIN, REPS_MAX, REPS_DEFAULT = 1, 100, 10
 QUEUE_MAX_REPS = 500
 DAYS_KEPT = 400 -- days of history (week chart, today, this week)
@@ -177,7 +187,8 @@ function SanitizeDB(d)
         local e = type(ex[kind]) == "table" and ex[kind] or {}
         clean[kind] = {
             on = e.on ~= false,
-            reps = IsNumber(e.reps) and Clamp(math.floor(e.reps + 0.5), REPS_MIN, REPS_MAX) or REPS_DEFAULT,
+            reps = IsNumber(e.reps) and Clamp(math.floor(e.reps + 0.5), REPS_MIN, REPS_MAX)
+                or EXERCISES[kind].reps or REPS_DEFAULT,
         }
     end
     d.exercises = clean
@@ -206,6 +217,9 @@ function SanitizeDB(d)
     d.promptPosition = SanitizePosition(d.promptPosition)
     d.optionsPosition = SanitizePosition(d.optionsPosition)
     d.sharePosition = SanitizePosition(d.sharePosition)
+    d.stretchPosition = SanitizePosition(d.stretchPosition)
+    d.goalDay = IsDayKey(d.goalDay) and d.goalDay or nil -- the last day the goal was reached
+    d.stretchDone = IsNumber(d.stretchDone) and math.max(0, math.floor(d.stretchDone)) or 0
     -- This computer's ID, so its exports are told apart from others'.
     if type(d.deviceId) ~= "string" or not d.deviceId:match("^[0-9a-z]+$") or #d.deviceId < 6 or #d.deviceId > 12 then
         local chars, id = "0123456789abcdefghijklmnopqrstuvwxyz", ""
@@ -271,6 +285,7 @@ function SanitizeCharDB(c)
     c.queue = SanitizeQueue(c.queue)
     c.skipped = SanitizeQueue(c.skipped)
     c.runAdded = SanitizeQueue(c.runAdded) -- saved during this dungeon run, for the summary
+    c.snoozeUntil = IsNumber(c.snoozeUntil) and c.snoozeUntil or nil -- wall-clock time
     local r = c.run
     if type(r) ~= "table" or not IsNumber(r.enteredAt) or type(r.kind) ~= "string" then
         c.run = nil
@@ -814,12 +829,12 @@ function DayDone(key, kind)
     local n = 0
     local day = db.days[key]
     if day then
-        if kind then n = day[kind] else for _, k in ipairs(KINDS) do n = n + day[k] end end
+        if kind then n = day[kind] or 0 else for _, k in ipairs(KINDS) do n = n + (day[k] or 0) end end
     end
     for _, dev in pairs(db.imported) do
         day = dev.days[key]
         if day then
-            if kind then n = n + day[kind] else for _, k in ipairs(KINDS) do n = n + day[k] end end
+            if kind then n = n + (day[kind] or 0) else for _, k in ipairs(KINDS) do n = n + (day[k] or 0) end end
         end
     end
     return n
@@ -888,6 +903,10 @@ function Record(kind, reps, done)
         db.days[key] = db.days[key] or SanitizeDay(nil)
         db.days[key][kind] = db.days[key][kind] + reps
         db.since = db.since or key
+    end
+    if done then
+        if Stretch then Stretch.Note(kind, reps) end
+        if CheckGoal then CheckGoal() end
     end
     if RefreshOptions then RefreshOptions() end
 end

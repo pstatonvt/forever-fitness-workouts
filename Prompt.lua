@@ -429,6 +429,7 @@ function CreateCard()
             self.workout = false
             self.howOpen = {}
             self:Hide()
+            if Stretch then Stretch.AfterWorkout() end
         else
             self:Refill()
         end
@@ -503,6 +504,7 @@ function CreateCard()
             self.workout = false
             self.howOpen = {}
             self:Hide()
+            if didIt and Stretch then Stretch.AfterWorkout() end
         else
             self:Refill()
         end
@@ -529,6 +531,7 @@ function CreateCard()
             Print(string.format("workout done: %d exercises, +%d reps. Today: %s reps.",
                 count, reps, FormatNumber(TodayDone())))
         end
+        if didIt and count > 0 and Stretch then Stretch.AfterWorkout() end
         if RefreshOptions then RefreshOptions() end
     end
     return f
@@ -794,4 +797,78 @@ function Notice.Summary(title, subtitle, added)
     f:SetHeight(66 + math.max(1, n) * 18 + 50)
     f:Show()
     PlayPromptSound()
+end
+
+-------------------------------------------------------------------------------
+-- Daily goal
+-------------------------------------------------------------------------------
+-- Called after every rep counted: the first time today's total reaches the
+-- goal, a small celebration.
+function CheckGoal()
+    local goal = db.dailyGoal
+    local key = TodayKey()
+    if goal <= 0 or not key or db.goalDay == key then return end
+    local today = TodayDone()
+    if today < goal then return end
+    db.goalDay = key
+    local stats = ActivityStats()
+    local streak = stats and stats.streak or 0
+    Notice.Toast(MEDIA .. "icon", "Daily goal reached: " .. FormatNumber(today) .. " reps!",
+        streak > 1 and (streak .. " days in a row. Keep it going.") or "Nice work today.", nil, 6)
+    PlayPromptSound()
+    Print("daily goal reached: " .. FormatNumber(today) .. " of " .. FormatNumber(goal) .. " reps today." ..
+        (streak > 1 and (" " .. streak .. "-day streak.") or ""))
+end
+
+-- "40 / 100" when there's a goal, else "40".
+function TodayProgress()
+    local today = FormatNumber(TodayDone())
+    if db.dailyGoal > 0 then return today .. " / " .. FormatNumber(db.dailyGoal) end
+    return today
+end
+
+-------------------------------------------------------------------------------
+-- Snooze: prompts go quietly to the skipped workouts for a while
+-------------------------------------------------------------------------------
+function SnoozeLeft()
+    local until_ = charDB.snoozeUntil
+    local wall = WallClock()
+    if not until_ or not wall or wall >= until_ then return nil end
+    return until_ - wall
+end
+
+function Snooze(minutes)
+    local wall = WallClock()
+    if not wall then return end
+    minutes = Clamp(math.floor(minutes or 60), 5, 480)
+    charDB.snoozeUntil = wall + minutes * 60
+    -- Whatever is on screen waits too, not counted as skipped.
+    if card and card:IsShown() and not cardMoving then
+        card:CloseList()
+    end
+    Print(string.format("snoozed for %s: prompts are saved for later, nothing pops up. " ..
+        "/fitness snooze off to end it early.", minutes >= 60 and (minutes / 60 == 1 and "1 hour"
+        or (string.format("%g", minutes / 60) .. " hours")) or (minutes .. " minutes")))
+    if UpdateMinimapButton then UpdateMinimapButton() end
+    if RefreshOptions then RefreshOptions() end
+end
+
+function EndSnooze(quiet)
+    if not charDB.snoozeUntil then return end
+    charDB.snoozeUntil = nil
+    local waiting = #pile
+    if not quiet then
+        if waiting > 0 then
+            Notice.Toast(MEDIA .. "icon", "Snooze over: " .. PileSummary() .. " waiting",
+                "Click to start now, or /fitness skipped later.", function() StartSkipped() end, 12)
+        end
+        Print("snooze over." .. (waiting > 0 and (" " .. PileSummary() .. " in your skipped workouts.") or ""))
+    end
+    if UpdateMinimapButton then UpdateMinimapButton() end
+    if RefreshOptions then RefreshOptions() end
+end
+
+-- From the poll: the snooze ran out.
+function CheckSnooze()
+    if charDB.snoozeUntil and not SnoozeLeft() then EndSnooze() end
 end

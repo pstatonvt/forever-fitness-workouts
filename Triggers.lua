@@ -38,6 +38,13 @@ end
 function Fire(kind, reason, plural, ignoreQuiet)
     if not Allowed(kind, ignoreQuiet) then return false end
     lastFired[kind] = Now()
+    if SnoozeLeft() then
+        -- Snoozed: quietly saved for later, not counted as skipped.
+        MergeInto(pile, kind, db.exercises[kind].reps, 1, reason, 0)
+        if UpdateMinimapButton then UpdateMinimapButton() end
+        if RefreshOptions then RefreshOptions() end
+        return true
+    end
     if HoldHere() then
         HoldNote()
         heldThisVisit = heldThisVisit + 1
@@ -108,6 +115,11 @@ function OnQuestTurnedIn(questID)
     end
     local title = key and QuestTitle(key)
     Fire("quest", title and ("Quest turned in: " .. title) or "You turned in a quest.", "%d quests turned in.")
+end
+
+function OnLevelUp(level)
+    level = (IsNumber(level) and not IsSecret(level)) and level or nil
+    Fire("level", level and ("Level " .. level .. "! Celebrate.") or "You leveled up! Celebrate.", "%d levels gained.")
 end
 
 function OnDied()
@@ -348,7 +360,7 @@ function Notice.CheckReminder()
         Notice.nextAt = t + Notice.EVERY -- nothing to remind about, or it's already on screen
         return
     end
-    if HoldHere() or InCombat() or cardMoving then return end -- as soon as you're out
+    if HoldHere() or InCombat() or cardMoving or SnoozeLeft() then return end -- as soon as you're out
     Notice.nextAt = t + Notice.EVERY
     local first = pile[1] or queue[1]
     local n = #pile + #queue
@@ -366,7 +378,9 @@ end
 -- Polling: food buffs and the taxi, twice a second ----------------------------
 function Poll()
     Group.Tick()
+    CheckSnooze()
     Notice.CheckReminder()
+    Stretch.Tick()
     if charDB.run and not charDB.run.finalBoss and not charDB.run.leftAt then ScanForFinalBoss() end
     local eating = IsEating()
     if eating ~= nil then

@@ -13,7 +13,7 @@ setfenv(1, ns)
 -- your own history is never touched. So nothing is counted twice.
 --
 -- Format (short enough for a chat message, no "|" which WoW treats as code):
---   FF1;D=<id>,<label>,<time>;T=<done,skipped x5>;<day>=<eat,flight,quest,dungeon,death>;...;#<check>
+--   FF1;D=<id>,<label>,<time>;T=<done,skipped per exercise>;<day>=<eat,flight,quest,dungeon,death,level>;...;#<check>
 -- Numbers in base 36, zeros left empty, day = days since 1970-01-01.
 -------------------------------------------------------------------------------
 Sync = { MAX_DEVICES = 20, B36 = "0123456789abcdefghijklmnopqrstuvwxyz" }
@@ -96,7 +96,7 @@ function AddDevice(out, id, label, at, totals, days)
     local keys = {}
     for k, day in pairs(days) do
         local n = 0
-        for _, kind in ipairs(KINDS) do n = n + day[kind] end
+        for _, kind in ipairs(KINDS) do n = n + (day[kind] or 0) end
         if n > 0 then keys[#keys + 1] = k end
     end
     table.sort(keys)
@@ -158,7 +158,7 @@ function Sync.Parse(text)
         elseif not cur then
             return nil, bad
         elseif tag == "T" then
-            local v = SplitValues(val, 10)
+            local v = SplitValues(val, #KINDS * 2) -- older exports have fewer: the rest are 0
             if not v then return nil, bad end
             for i, k in ipairs(KINDS) do
                 cur.totals[k].done, cur.totals[k].skipped = v[i * 2 - 1], v[i * 2]

@@ -410,8 +410,12 @@ check("all-exercises lifetime row", opts.totalRow.life._text not in (None, "", "
 keys = lua.eval("function() local n = 0; for _, b in ipairs(ForeverFitnessOptions.bars) do if b.count._text ~= '' then n = n + 1 end end; return n end")()
 check("week chart has 7 days with past and today filled in", len(lua_list(opts.bars)) == 7 and keys >= 1)
 before = db.playSound
+check("options open on the Progress tab", opts.page == "progress" and not opts.settingsPage.IsShown(opts.settingsPage))
+g.Click(g.FindButton("Settings"))
+check("Settings tab shows the settings page", opts.page == "settings" and opts.settingsPage.IsShown(opts.settingsPage))
 g.Click(g.FindButton("Sound"))
 check("Sound checkbox toggles", db.playSound != before)
+g.Click(g.FindButton("Progress"))
 g.Click(g.FindButton("Pause on this character"))
 check("pause checkbox", g.ForeverFitnessCharDB.paused is True)
 g.Click(g.FindButton("Pause on this character"))
@@ -419,6 +423,7 @@ reps_before = db.exercises.eat.reps
 plus = [o for o in lua_list(g.FindAll(lua.eval("function(o) return o._kind == 'Button' and rawget(o, 'label') and o.label._text == '+' end")))]
 g.Click(plus[0])
 check("stepper raises push-up reps", db.exercises.eat.reps == reps_before + 1)
+g.Click(g.FindButton("Settings"))
 g.Click(g.FindButton("Move prompt"))
 check("move mode shows the prompt", card_shown(g))
 g.Click(g.FindButton("Done"))
@@ -649,6 +654,7 @@ g6.Tick(2)
 c6 = g6.ForeverFitnessPrompt
 check("remembered after a reload", g6.ForeverFitnessDB.promptPosition is not None and c6._points[1][1] == "TOPLEFT")
 g6.RunSlash("/fitness")
+g6.Click(g6.FindButton("Settings"))
 g6.Click(g6.FindButton("Reset position"))
 check("Reset position button: back to the top middle", g6.ForeverFitnessDB.promptPosition is None
       and c6._points[1][1] == "TOP" and any("prompt position reset" in l for l in chat(g6)))
@@ -935,6 +941,7 @@ all_errors += errors(gA) + errors(gB)
 luaC, gC = session(savedA)
 check("imported progress survives a reload", stats_all(gC) == totA)
 gC.RunSlash("/fitness")
+gC.Click(gC.FindButton("Settings"))
 r = gC.FindButton("Reset totals")
 gC.Click(r)
 gC.Click(r)
@@ -948,6 +955,123 @@ check("only the saved variables and slash names are global",
       gL.db is None and gL.queue is None and gL.KINDS is None and gL.Sync is None
       and gL.ForeverFitnessDB is not None and gL.SLASH_FOREVERFITNESS1 == "/fitness")
 all_errors += errors(gL)
+
+# ---------------------------------------------------------------------------
+# 17. 1.6.0: level up, daily goal, snooze, stretching.
+lua12, g12 = session()
+db12, cdb12 = g12.ForeverFitnessDB, g12.ForeverFitnessCharDB
+g12.Fire("PLAYER_LEVEL_UP", 12)
+g12.Tick(2)
+check("level up: 20 jumping jacks", card_title(g12) == "20 JUMPING JACKS" and "Level 12" in card(g12).reason._text)
+db12.dailyGoal = 30
+answer(g12)
+check("20 of 30: no goal yet", db12.goalDay is None)
+g12.RunSlash("/fitness test eat")
+g12.Tick(2)
+answer(g12)
+t12 = g12.ForeverFitnessToast
+check("goal reached: celebration notice once", db12.goalDay == g12.DayKeyNow() and t12.IsShown(t12)
+      and "Daily goal reached: 30 reps" in t12.text._text and sum("daily goal reached" in l for l in chat(g12)) == 1)
+g12.RunSlash("/fitness test eat")
+g12.Tick(2)
+answer(g12)
+check("more reps the same day: no second celebration", sum("daily goal reached" in l for l in chat(g12)) == 1)
+g12.RunSlash("/fitness")
+o12 = g12.ForeverFitnessOptions
+check("week chart shows the goal line", o12.goalLine.IsShown(o12.goalLine) and o12.goalLabel._text == "goal 30")
+check("status shows progress toward the goal", "40 / 30" in o12.status._text)
+o12.Hide(o12)
+
+# Snooze
+g12.RunSlash("/fitness snooze 30")
+g12.Fire("QUEST_TURNED_IN", 600, 0, 0)
+g12.Tick(2)
+check("snoozed: no prompt, saved for later uncounted", not card_shown(g12) and cdb12.skipped[1].kind == "quest"
+      and db12.totals.quest.skipped == 0)
+g12.RunSlash("/fitness")
+check("status says snoozed", "Snoozed" in o12.status._text)
+o12.Hide(o12)
+lua12.execute("NOW = NOW + 31 * 60")
+g12.Tick(2)
+check("snooze runs out: notice and chat", cdb12.snoozeUntil is None and "Snooze over" in t12.text._text
+      and any("snooze over" in l for l in chat(g12)))
+g12.Click(t12)
+g12.Tick(2)
+g12.Click(card(g12).allDoneButton if card(g12).workout else card(g12).doneButton)
+g12.RunSlash("/fitness snooze")
+check("/fitness snooze: an hour", cdb12.snoozeUntil is not None)
+g12.RunSlash("/fitness snooze off")
+check("/fitness snooze off ends it", cdb12.snoozeUntil is None)
+all_errors += errors(g12)
+
+# Cool-down after a real workout: stretches for the muscles used.
+lua13, g13 = session()
+db13 = g13.ForeverFitnessDB
+for q in range(500, 504):  # 40 squats
+    g13.Fire("QUEST_TURNED_IN", q, 0, 0)
+g13.Tick(2)
+g13.RunSlash("/fitness test eat")
+g13.Tick(2)
+g13.Click(card(g13).allDoneButton)
+g13.Tick(15)
+sf = g13.ForeverFitnessStretch
+names = [sf.rows[i].name._text for i in range(1, 4) if sf.rows[i].name.IsShown(sf.rows[i].name)]
+check("workout done: cool-down for squats first, then push-ups", sf is not None and sf.IsShown(sf)
+      and sf.title._text == "COOL-DOWN" and names == ["Standing quad stretch", "Hamstring stretch", "Chest opener"])
+g13.Click(sf.startButton)
+check("timer starts on the first stretch, one side", "one side" in sf.step._text and sf.clock._text == "0:30")
+g13.Tick(400, 1)
+check("timer walks through it all and counts it", db13.stretchDone == 1 and sf.clock._text == "Done!")
+g13.Tick(50)
+check("then closes itself", not sf.IsShown(sf))
+g13.RunSlash("/fitness test death")
+g13.Tick(2)
+answer(g13)
+g13.Tick(15)
+check("10 reps isn't a workout: no cool-down", not sf.IsShown(sf))
+
+# Stretch break after an hour of play; waits out combat; Not now asks again in 20 min.
+db13.stretchMinutes = 60
+g13.Tick(3700, 1)
+check("an hour in: stretch break", sf.IsShown(sf) and sf.title._text == "STRETCH BREAK"
+      and sf.rows[4].name._text == "Wrist stretch")
+g13.Click(sf.laterButton)
+g13.Tick(600, 1)
+check("Not now: quiet for a bit", not sf.IsShown(sf))
+g13.EnterCombat()
+g13.Tick(700, 1)
+check("in combat: the break waits", not sf.IsShown(sf))
+g13.LeaveCombat()
+g13.Tick(10, 1)
+check("after the fight: there it is (20 min after Not now)", sf.IsShown(sf))
+g13.Click(sf.doneButton)
+check("Done counts it", db13.stretchDone == 2 and not sf.IsShown(sf))
+g13.RunSlash("/fitness stretch")
+check("/fitness stretch: a break now", sf.IsShown(sf))
+sf.Hide(sf)
+all_errors += errors(g13)
+
+# Exports from before jumping jacks (5 exercises) still import.
+def b36(n):
+    d = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while n > 0:
+        out = d[n % 36] + out
+        n //= 36
+    return out
+body = "D=oldpc001,Old," + b36(1700000000) + ";T=a,,a,,a,,a,,a;" + b36(20000) + "=a,a,a,a,a"
+h = 0
+for ch in body.encode():
+    h = (h * 31 + ch) % 1679616
+old_export = "FF1;" + body + ";#" + b36(h)
+g13.RunSlash("/fitness import")
+w13 = g13.ForeverFitnessShare
+w13.edit.SetText(w13.edit, old_export)
+g13.Click(w13.actionButton)
+imp13 = db13.imported.oldpc001
+check("an export from 1.5.0 (five exercises) imports", imp13 is not None and imp13.totals.death.done == 10
+      and imp13.totals.level.done == 0)
+all_errors += errors(g13)
 
 # ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)

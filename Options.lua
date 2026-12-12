@@ -11,7 +11,12 @@ setfenv(1, ns)
 function StatusText()
     if charDB.paused then return "|cff8f8f99Paused on this character.|r Nothing new is prompted." end
     local n = #queue
-    return "|cff52dc6bActive.|r Today: " .. FormatNumber(TodayDone()) .. " reps" ..
+    local snooze = SnoozeLeft()
+    if snooze then
+        return "|cffffb000Snoozed|r for " .. math.ceil(snooze / 60) .. " more min. Today: " .. TodayProgress() .. " reps" ..
+            (#pile > 0 and ("   ·   " .. #pile .. " saved") or "")
+    end
+    return "|cff52dc6bActive.|r Today: " .. TodayProgress() .. " reps" ..
         (n > 0 and ("   ·   " .. n .. " waiting") or "") ..
         (#pile > 0 and ("   ·   " .. #pile .. " skipped") or "")
 end
@@ -104,12 +109,13 @@ end
 function CreateOptions()
     local version = GetVersion()
     local W = 600
-    local f = CreateWindow("ForeverFitnessOptions", W, 720, "optionsPosition", 20,
+    local f = CreateWindow("ForeverFitnessOptions", W, 560, "optionsPosition", 20,
         "Options" .. (version and ("   v" .. version) or ""))
     local controls = {}
     local function Track(c) controls[#controls + 1] = c; return c end
+    local dbParent -- the Settings page, once it exists
     local function DbCheck(label, key, x, y, tooltip, after)
-        local cb = CreateCheckbox(f, label, function() return db[key] end, function(v)
+        local cb = CreateCheckbox(dbParent or f, label, function() return db[key] end, function(v)
             db[key] = v
             if after then after() end
             RefreshOptions()
@@ -283,8 +289,9 @@ function CreateOptions()
     -- Activity: this week as bars (click a day to split it by exercise), or the
     -- last year as a calendar, one square per day, brighter for more reps.
     ---------------------------------------------------------------------------
-    CreateSectionHeader(f, "Activity", -346)
-    local base = -442 -- bottom of the bars
+    local ACT_Y = -162 - #KINDS * ROW - 44 -- below the exercise table
+    CreateSectionHeader(f, "Activity", ACT_Y)
+    local base = ACT_Y - 96 -- bottom of the bars
     local function ViewButton(text, view)
         local b = CreateFlatButton(f, text, 48, 18)
         b.view = view
@@ -295,7 +302,7 @@ function CreateOptions()
         return b
     end
     f.yearButton = ViewButton("Year", "year")
-    f.yearButton:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -340)
+    f.yearButton:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, ACT_Y + 6)
     f.yearButton.tooltip = "The last year as a calendar: one square per day, brighter for more reps.\nClick a day to see it by exercise."
     f.weekButton = ViewButton("Week", "week")
     f.weekButton:SetPoint("RIGHT", f.yearButton, "LEFT", -4, 0)
@@ -312,6 +319,12 @@ function CreateOptions()
     week:SetAllPoints(f)
     f.weekView = week
     local colW = (W - 32) / 7
+    f.barBase = base
+    f.goalLine = week:CreateTexture(nil, "ARTWORK", nil, 2)
+    f.goalLine:SetHeight(1)
+    f.goalLine:SetColorTexture(1, 1, 1, 0.35)
+    f.goalLabel = CreateText(week, 9, TEXT_DIM, "RIGHT")
+    f.goalLabel:SetPoint("BOTTOMRIGHT", f.goalLine, "TOPRIGHT", 0, 1)
     f.bars = {}
     for i = 1, 7 do
         local cx = 16 + (i - 0.5) * colW
@@ -356,7 +369,7 @@ function CreateOptions()
     year:SetAllPoints(f)
     year:Hide()
     f.yearView = year
-    local GRID_LEFT, GRID_TOP = 16 + 28, -374
+    local GRID_LEFT, GRID_TOP = 16 + 28, ACT_Y - 28
     for row, text in pairs({ [1] = "Mon", [3] = "Wed", [5] = "Fri" }) do
         local fs = CreateText(year, 9, TEXT_DIM)
         fs:SetPoint("TOPLEFT", f, "TOPLEFT", 16, GRID_TOP - (row - 1) * CAL_PITCH)
@@ -413,63 +426,122 @@ function CreateOptions()
     f.weekSummary:SetWordWrap(false)
 
     ---------------------------------------------------------------------------
-    -- Settings: rules on the left, the prompt on the right
+    -- Settings: its own page over the Progress one (tabs in the title bar)
     ---------------------------------------------------------------------------
-    CreateSectionHeader(f, "Settings", -490)
-    local eatCd = CreateSlider(f, "Push-ups at most every", 0, 30, 1,
+    local sp = CreateFrame("Frame", nil, f)
+    sp:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -33)
+    sp:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 34)
+    sp:SetFrameLevel(f:GetFrameLevel() + 20)
+    sp:EnableMouse(true)
+    local spBg = sp:CreateTexture(nil, "BACKGROUND")
+    spBg:SetAllPoints(sp)
+    SetTexColor(spBg, PANEL_BG, 1)
+    sp:Hide()
+    f.settingsPage = sp
+    dbParent = sp
+    local function Tab(text, page, x)
+        local b = CreateFlatButton(f.closeButton:GetParent(), text, 70, 20)
+        b:SetPoint("RIGHT", f.closeButton, "LEFT", x, 0)
+        b:SetScript("OnClick", function() f:ShowPage(page) end)
+        return b
+    end
+    f.settingsTab = Tab("Settings", "settings", -8)
+    f.progressTab = Tab("Progress", "progress", -86)
+    function f:ShowPage(page)
+        self.page = page == "settings" and "settings" or "progress"
+        sp:SetShown(self.page == "settings")
+        for _, t in ipairs({ { self.progressTab, "progress" }, { self.settingsTab, "settings" } }) do
+            local on = t[2] == self.page
+            t[1].restColor = on and ACCENT or PANEL_BORDER
+            SetTexColor(t[1].borderTex, t[1].restColor)
+            t[1].label:SetTextColor(on and ACCENT[1] or TEXT_MAIN[1], on and ACCENT[2] or TEXT_MAIN[2], on and ACCENT[3] or TEXT_MAIN[3])
+        end
+    end
+    f:ShowPage("progress")
+
+    CreateSectionHeader(sp, "Prompts", -78)
+    local eatCd = CreateSlider(sp, "Push-ups at most every", 0, 30, 1,
         function(v) return v == 0 and "every time" or (v .. " min") end,
         function() return db.eatCooldown end, function(v) db.eatCooldown = v end,
         "Casters drink after nearly every fight. This limits push-up prompts to one per this many minutes.\nSet to 0 for every time you eat or drink.")
-    eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -510)
+    eatCd:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -98)
     eatCd:SetWidth(250)
     Track(eatCd)
-    local minutes = CreateSlider(f, "Other dungeons count after", 1, 60, 1, function(v) return v .. " min" end,
+    local minutes = CreateSlider(sp, "Other dungeons count after", 1, 60, 1, function(v) return v .. " min" end,
         function() return db.dungeonMinutes end, function(v) db.dungeonMinutes = v end,
         "Classic dungeons count as finished when their last boss dies (any wing's last boss for Scarlet Monastery, Dire Maul and the like). Bird dogs come when you leave.\n\nAny dungeon also counts after 30 minutes inside with a full group of 5, when you leave the dungeon or the group, even if the last boss went unseen.\n\nDungeons the addon doesn't know (and raids) count when you leave alive after killing a boss or staying at least this long.\n\nDying and running back in, or popping out for repairs, doesn't end the run.")
-    minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -554)
+    minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -142)
     minutes:SetWidth(250)
     Track(minutes)
-    DbCheck("Raids count as dungeons", "raidsCount", 16, -598,
+    DbCheck("Raids count as dungeons", "raidsCount", 16, -186,
         "Leaving a raid gives bird dogs too, by the same rule as dungeons.")
 
-    DbCheck("Sound", "playSound", 316, -510, "Play the ready-check sound when a prompt appears.")
-    DbCheck("Chat line when done", "chatNote", 316, -532,
+    DbCheck("Sound", "playSound", 316, -98, "Play the ready-check sound when a prompt appears.")
+    DbCheck("Chat line when done", "chatNote", 316, -120,
         "After you check an exercise off, print your new totals in chat (only you see it).")
-    DbCheck("Wait until combat ends", "hideInCombat", 316, -554,
+    DbCheck("Wait until combat ends", "hideInCombat", 316, -142,
         "Hide the prompt during combat and bring it back, with everything that came up, when the fight is over.")
-    DbCheck("Minimap button", "showMinimap", 316, -576,
+    DbCheck("Minimap button", "showMinimap", 316, -164,
         "Show the Forever Fitness button on the minimap.\nYou can also type /fitness minimap.",
         function() UpdateMinimapButton() end)
-    DbCheck("Save prompts in dungeons", "holdInDungeons", 316, -598,
+    DbCheck("Save prompts in dungeons", "holdInDungeons", 316, -186,
         "Inside dungeons, raids and battlegrounds, prompts don't pop up: a small notice says what was added to your queue.\nWhen the dungeon's done, a summary lists it all and offers to start the workout.")
-    DbCheck("Hourly reminder", "hourlyReminder", 192, -598,
+    DbCheck("Hourly reminder", "hourlyReminder", 316, -208,
         "Once an hour, if workouts are waiting in your queue, a small notice reminds you. Click it to start.")
 
-    local move = CreateFlatButton(f, "Move prompt", 104, 22)
-    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -630)
+    CreateSectionHeader(sp, "Goals and breaks", -240)
+    local goal = CreateSlider(sp, "Daily goal", 0, 500, 10,
+        function(v) return v == 0 and "off" or (v .. " reps") end,
+        function() return db.dailyGoal end, function(v) db.dailyGoal = v; RefreshOptions() end,
+        "Reps a day to aim for. The week chart shows it as a line, and a small celebration pops up the first time you reach it each day.\nSet to off for no goal.")
+    goal:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -260)
+    goal:SetWidth(250)
+    Track(goal)
+    local breaks = CreateSlider(sp, "Stretch break every", 0, 180, 15,
+        function(v) return v == 0 and "never" or (v .. " min") end,
+        function() return db.stretchMinutes end, function(v) db.stretchMinutes = v end,
+        "After this long playing, a short guided stretch break for what sitting tightens: neck, chest, hips and wrists (about 3 minutes).\nIt waits until you're out of combat and out of dungeons.")
+    breaks:SetPoint("TOPLEFT", f, "TOPLEFT", 316, -260)
+    breaks:SetWidth(250)
+    Track(breaks)
+    DbCheck("Cool-down stretch after workouts", "cooldownStretch", 16, -308,
+        "After a workout of 30 reps or more, stretches for the muscles you just used, while they're warm (the best time to stretch).")
+    local snooze = CreateFlatButton(sp, "Snooze 1 hour", 120, 22)
+    snooze:SetPoint("TOPLEFT", f, "TOPLEFT", 316, -304)
+    snooze.tooltip = "Nothing pops up for an hour: prompts are saved to your skipped workouts (not counted as skipped).\nAlso: /fitness snooze 30, /fitness snooze off, or shift-click the minimap button."
+    snooze:SetScript("OnClick", function() Safe(function() if SnoozeLeft() then EndSnooze() else Snooze(60) end end) end)
+    f.snoozeButton = snooze
+    local stretchNow = CreateFlatButton(sp, "Stretch now", 100, 22)
+    stretchNow:SetPoint("LEFT", snooze, "RIGHT", 8, 0)
+    stretchNow.tooltip = "Start a stretch break right now."
+    stretchNow:SetScript("OnClick", function() Safe(Stretch.Show, "break", DESK_BREAK) end)
+
+    CreateSectionHeader(sp, "Prompt and progress", -344)
+    local move = CreateFlatButton(sp, "Move prompt", 104, 22)
+    move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -364)
     move.tooltip = "Show the prompt so you can drag it where you want it.\nYou can also drag the prompt itself any time it's up; it remembers where you leave it."
     move:SetScript("OnClick", function() SetCardMoving(not cardMoving) end)
     f.moveButton = move
-    local test = CreateFlatButton(f, "Test prompt", 96, 22)
+    local test = CreateFlatButton(sp, "Test prompt", 96, 22)
     test:SetPoint("LEFT", move, "RIGHT", 8, 0)
     test.tooltip = "Show a sample prompt. Checking it off counts like a real one."
     test:SetScript("OnClick", function() SlashCmdList.FOREVERFITNESS("test") end)
-    local testWorkout = CreateFlatButton(f, "Test workout", 100, 22)
+    local testWorkout = CreateFlatButton(sp, "Test workout", 100, 22)
     testWorkout:SetPoint("LEFT", test, "RIGHT", 8, 0)
     testWorkout.tooltip = "Show a sample workout with three exercises waiting."
     testWorkout:SetScript("OnClick", function() SlashCmdList.FOREVERFITNESS("test workout") end)
-    local resetPos = CreateFlatButton(f, "Reset position", 112, 22)
+    local resetPos = CreateFlatButton(sp, "Reset position", 112, 22)
     resetPos:SetPoint("LEFT", testWorkout, "RIGHT", 8, 0)
     resetPos.tooltip = "Put the prompt back in its starting place, at the top middle of the screen."
     resetPos:SetScript("OnClick", function() Safe(ResetPromptPosition) end)
-    local shareLabel = CreateText(f, 11, TEXT_DIM)
-    shareLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -666)
+    local shareLabel = CreateText(sp, 11, TEXT_DIM)
+    shareLabel:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -404)
     shareLabel:SetText("Another computer?")
-    local export = CreateFlatButton(f, "Export progress", 120, 22)
-    export:SetPoint("TOPLEFT", f, "TOPLEFT", 130, -662)
+    local export = CreateFlatButton(sp, "Export progress", 120, 22)
+    export:SetPoint("TOPLEFT", f, "TOPLEFT", 130, -400)
     export:SetScript("OnClick", function() Safe(Sync.Open, "export") end)
     f.exportButton = export
-    local import = CreateFlatButton(f, "Import progress", 120, 22)
+    local import = CreateFlatButton(sp, "Import progress", 120, 22)
     import:SetPoint("LEFT", export, "RIGHT", 8, 0)
     import:SetScript("OnClick", function() Safe(Sync.Open, "import") end)
     f.importButton = import
@@ -491,8 +563,8 @@ function CreateOptions()
     export:SetScript("OnEnter", function(self) SetTexColor(self.borderTex, ACCENT); ShareTip(self, "Export progress") end)
     import:SetScript("OnEnter", function(self) SetTexColor(self.borderTex, ACCENT); ShareTip(self, "Import progress") end)
 
-    local reset = CreateFlatButton(f, "Reset totals", 104, 22)
-    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -630)
+    local reset = CreateFlatButton(sp, "Reset totals", 104, 22)
+    reset:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -364)
     reset.hoverColor = DANGER
     reset.tooltip = "Set every total and the activity history back to zero, for all characters\n(imported progress from other computers too).\nClick twice to confirm."
     local function Disarm()
@@ -529,6 +601,20 @@ function CreateOptions()
         for i = 1, 7 do
             local n = keys and DayDone(keys[i]) or 0
             if n > best then best = n end
+        end
+        -- The daily goal as a faint line across the bars; the scale makes room for it.
+        local goal = db.dailyGoal
+        if goal > 0 then
+            best = math.max(best, goal)
+            self.goalLine:ClearAllPoints()
+            self.goalLine:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 16, self.barBase + math.floor(BAR_MAX * goal / best + 0.5))
+            self.goalLine:SetPoint("RIGHT", self, "RIGHT", -16, 0)
+            self.goalLine:Show()
+            self.goalLabel:SetText("goal " .. FormatNumber(goal))
+            self.goalLabel:Show()
+        else
+            self.goalLine:Hide()
+            self.goalLabel:Hide()
         end
         for i, b in ipairs(self.bars) do
             local key = keys and keys[i]
@@ -627,7 +713,7 @@ function CreateOptions()
                         self.monthLabels[used] = fs
                     end
                     fs:ClearAllPoints()
-                    fs:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 16 + 28 + col * CAL_PITCH, -372)
+                    fs:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 16 + 28 + col * CAL_PITCH, ACT_Y - 26)
                     fs:SetText(MONTHS[m])
                     fs:Show()
                     lastCol = col
@@ -647,6 +733,8 @@ function CreateOptions()
         self.clearSkippedButton:SetEnabled(hasPile)
         self.clearSkippedButton:SetAlpha(hasPile and 1 or 0.45)
         self.moveButton.label:SetText(cardMoving and "Done" or "Move prompt")
+        local left = SnoozeLeft()
+        self.snoozeButton.label:SetText(left and ("End snooze (" .. math.ceil(left / 60) .. "m)") or "Snooze 1 hour")
         for _, kind in ipairs(KINDS) do
             local r = self.rows[kind]
             r.today:SetText(FormatNumber(TodayDone(kind)))
@@ -718,7 +806,8 @@ function RegisterSettingsPage()
     desc:SetText("Real exercise for in-game moments:\n" ..
         "push-ups when you eat or drink, crunches when you take a flight,\n" ..
         "squats when you turn in a quest, bird dogs when you finish a dungeon,\n" ..
-        "and dead bugs when you die.\n\n" ..
+        "dead bugs when you die, and jumping jacks when you level up.\n" ..
+        "Plus cool-down stretches after workouts and stretch breaks while you play.\n\n" ..
         "All settings and your totals are in the Forever Fitness window. You can also type /fitness.")
     local open = CreateFlatButton(panel, "Open Options", 120, 24)
     open:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
@@ -779,7 +868,13 @@ function CreateMinimapButton()
     b.badge:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -4, 5)
 
     b:SetScript("OnClick", function(_, button)
-        if button == "RightButton" then SetPaused(not charDB.paused) else ToggleOptions() end
+        if button == "RightButton" then
+            SetPaused(not charDB.paused)
+        elseif IsShiftKeyDown and IsShiftKeyDown() then
+            if SnoozeLeft() then EndSnooze() else Snooze(60) end
+        else
+            ToggleOptions()
+        end
     end)
     b:SetScript("OnDragStart", function(self)
         self:SetScript("OnUpdate", function()
@@ -808,6 +903,7 @@ function CreateMinimapButton()
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Left-click: options and totals", 1, 1, 1)
         GameTooltip:AddLine("Right-click: " .. (charDB.paused and "resume" or "pause") .. " on this character", 1, 1, 1)
+        GameTooltip:AddLine("Shift-click: " .. (SnoozeLeft() and "end the snooze" or "snooze for an hour"), 1, 1, 1)
         GameTooltip:AddLine("Drag: move this button", TEXT_DIM[1], TEXT_DIM[2], TEXT_DIM[3])
         GameTooltip:Show()
     end)
