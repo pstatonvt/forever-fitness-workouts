@@ -942,6 +942,14 @@ check("Reset totals clears imported progress too", stats_all(gC)[2] == 0 and not
 all_errors += errors(gC)
 
 # ---------------------------------------------------------------------------
+# 16. The addon's files share a private table: nothing leaks into the globals.
+luaL, gL = session()
+check("only the saved variables and slash names are global",
+      gL.db is None and gL.queue is None and gL.KINDS is None and gL.Sync is None
+      and gL.ForeverFitnessDB is not None and gL.SLASH_FOREVERFITNESS1 == "/fitness")
+all_errors += errors(gL)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)

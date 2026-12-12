@@ -6,4 +6,9 @@
 ## SavedVariables: ForeverFitnessDB
 ## SavedVariablesPerCharacter: ForeverFitnessCharDB
 
-ForeverFitness.lua
+Core.lua
+Share.lua
+Prompt.lua
+Triggers.lua
+Options.lua
+Main.lua
