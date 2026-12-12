@@ -1087,6 +1087,15 @@ local function CreateCard()
     skip.tooltip = "Not now. Saved to your skipped workouts to do later\n(counted as skipped until you do them)."
     f.skipButton = skip
 
+    local oneSet = CreateFlatButton(single, "Set", 40, 26)
+    oneSet:SetPoint("RIGHT", done, "LEFT", -6, 0)
+    StyleGoodButton(oneSet)
+    oneSet:SetScript("OnClick", function()
+        if cardMoving then SetCardMoving(false) else Safe(function() f:DoSet(1) end) end
+    end)
+    oneSet:Hide()
+    f.setButton = oneSet
+
     -- While it's being moved, either button just finishes the move.
     done:SetScript("OnClick", function()
         if cardMoving then SetCardMoving(false) else Safe(function() f:Answer(1, true) end) end
@@ -1107,7 +1116,13 @@ local function CreateCard()
     f.listTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -12)
     f.listTitle:SetText("WORKOUT")
     f.listSub = CreateText(list, 11, TEXT_DIM, "RIGHT")
-    f.listSub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -16)
+    f.listSub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -42, -16)
+    local close = CreateFlatButton(list, "X", 20, 20)
+    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -12)
+    close.hoverColor = DANGER
+    close.tooltip = "Close for now. What's left waits for later (not counted as skipped):\nStart skipped workouts in the minimap window, or /fitness skipped."
+    close:SetScript("OnClick", function() Safe(function() f:CloseList() end) end)
+    f.closeButton = close
 
     f.rows = {}
     for i = 1, #KINDS do -- the queue holds at most one entry per exercise
@@ -1128,7 +1143,6 @@ local function CreateCard()
         row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 42, -6)
         row.reason = CreateText(row, 10, TEXT_DIM)
         row.reason:SetPoint("LEFT", row.name, "RIGHT", 8, 0)
-        row.reason:SetPoint("RIGHT", row, "RIGHT", -70, 0)
         row.reason:SetWordWrap(false)
         row.how = CreateHowToggle(row, 9, function()
             local entry = queue[row.index]
@@ -1149,6 +1163,11 @@ local function CreateCard()
         StyleGoodButton(row.done)
         row.done:SetScript("OnClick", function() Safe(function() f:Answer(row.index, true) end) end)
         row.skip:SetScript("OnClick", function() Safe(function() f:Answer(row.index, false) end) end)
+        -- One set at a time, for big piles: 70 squats as 7 sets of 10.
+        row.set = CreateFlatButton(row, "Set", 40, 26)
+        row.set:SetPoint("RIGHT", row.done, "LEFT", -4, 0)
+        StyleGoodButton(row.set)
+        row.set:SetScript("OnClick", function() Safe(function() f:DoSet(row.index) end) end)
         f.rows[i] = row
     end
 
@@ -1164,9 +1183,16 @@ local function CreateCard()
     skipAll.tooltip = "Not now. Everything left goes to your skipped workouts for later."
     skipAll:SetScript("OnClick", function() Safe(function() f:AnswerAll(false) end) end)
     f.skipAllButton = skipAll
+    local round = CreateFlatButton(list, "Round done", 96, 24)
+    round:SetPoint("LEFT", skipAll, "RIGHT", 8, 0)
+    StyleGoodButton(round)
+    round.tooltip = "Did one set of each exercise. Checks those off and keeps the rest for the next round.\nA set is each exercise's usual prompt size (set under Exercises)."
+    round:SetScript("OnClick", function() Safe(function() f:DoRound() end) end)
+    f.roundButton = round
     local hint = CreateText(list, 10, TEXT_DIM, "RIGHT")
     hint:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 19)
     hint:SetText("Do them in any order.")
+    f.listHint = hint
 
     ---------------------------------------------------------------------------
     f:RegisterForDrag("LeftButton")
@@ -1186,7 +1212,19 @@ local function CreateCard()
         local ex = EXERCISES[entry.kind]
         SetIcon(self.icon, ex.icon)
         self.title:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
-        self.reason:SetText(entry.reason or ex.when)
+        local setReps = self.SetReps(entry.kind)
+        local sets = math.ceil(entry.reps / setReps)
+        if sets > 1 and not cardMoving then
+            self.reason:SetText(sets .. " sets of " .. setReps .. "  ·  " .. (entry.reason or ex.when))
+            self.reason:SetPoint("RIGHT", self, "RIGHT", -138, 0)
+            self.setButton.tooltip = "Did one set: checks off " .. setReps .. " " .. RepWord(entry.kind, setReps) ..
+                " and keeps the other " .. (entry.reps - setReps) .. " for later."
+            self.setButton:Show()
+        else
+            self.reason:SetText(entry.reason or ex.when)
+            self.reason:SetPoint("RIGHT", self, "RIGHT", -92, 0)
+            self.setButton:Hide()
+        end
         self.cue:SetText(ex.cue .. SAFETY_NOTE)
         local open = self.howOpen[entry.kind] and true or false
         self.cueHead:SetOpen(open)
@@ -1214,7 +1252,21 @@ local function CreateCard()
                 local ex = EXERCISES[entry.kind]
                 SetIcon(row.icon, ex.icon)
                 row.name:SetText(entry.reps .. " " .. string.upper(RepWord(entry.kind, entry.reps)))
-                row.reason:SetText(entry.reason or ex.when)
+                local setReps = self.SetReps(entry.kind)
+                local sets = math.ceil(entry.reps / setReps)
+                row.reason:ClearAllPoints()
+                row.reason:SetPoint("LEFT", row.name, "RIGHT", 8, 0)
+                if sets > 1 then
+                    row.reason:SetPoint("RIGHT", row, "RIGHT", -114, 0)
+                    row.reason:SetText(sets .. " sets of " .. setReps .. "  ·  " .. (entry.reason or ex.when))
+                    row.set.tooltip = "Did one set: checks off " .. setReps .. " " .. RepWord(entry.kind, setReps) ..
+                        " and keeps the other " .. (entry.reps - setReps) .. " for later."
+                    row.set:Show()
+                else
+                    row.reason:SetPoint("RIGHT", row, "RIGHT", -70, 0)
+                    row.reason:SetText(entry.reason or ex.when)
+                    row.set:Hide()
+                end
                 row.cue:SetText(ex.cue .. SAFETY_NOTE)
                 local open = self.howOpen[entry.kind] and true or false
                 row.how:SetOpen(open)
@@ -1234,7 +1286,96 @@ local function CreateCard()
                 row:Hide()
             end
         end
+        local rounds = self:RoundsLeft()
+        if rounds > 1 then
+            self.roundButton:Show()
+            self.listHint:SetText(rounds .. " rounds to go")
+        else
+            self.roundButton:Hide()
+            self.listHint:SetText("Do them in any order.")
+        end
         self:SetSize(LIST_W, y - ROW_GAP + LIST_BOTTOM)
+    end
+
+    -- A set is the exercise's usual prompt size.
+    function f.SetReps(kind)
+        local reps = db.exercises[kind] and db.exercises[kind].reps
+        return (IsNumber(reps) and reps >= 1) and math.floor(reps) or 10
+    end
+
+    function f:RoundsLeft()
+        local most = 0
+        for _, e in ipairs(queue) do most = math.max(most, math.ceil(e.reps / self.SetReps(e.kind))) end
+        return most
+    end
+
+    -- Checks off one set of queue[index]; returns the reps done. The last set
+    -- takes the exercise off the list.
+    function f:TakeSet(index)
+        local entry = queue[index]
+        if not entry then return 0 end
+        local set = math.min(entry.reps, self.SetReps(entry.kind))
+        local unskip = math.min(entry.counted or 0, set)
+        Record(entry.kind, set, true)
+        Unskip(entry.kind, unskip)
+        entry.counted = (entry.counted or 0) - unskip
+        entry.reps = entry.reps - set
+        if entry.reps <= 0 then table.remove(queue, index) end
+        return set
+    end
+
+    function f:AfterSets()
+        if #queue == 0 then
+            self.workout = false
+            self.howOpen = {}
+            self:Hide()
+        else
+            self:Refill()
+        end
+        if RefreshOptions then RefreshOptions() end
+    end
+
+    function f:DoSet(index)
+        local entry = queue[index]
+        if not entry then return end
+        local kind = entry.kind
+        local set = self:TakeSet(index)
+        if db.chatNote then
+            local left = (queue[index] and queue[index].kind == kind) and queue[index].reps or 0
+            Print(string.format("+%d %s.%s Today: %s reps.", set, RepWord(kind, set),
+                left > 0 and (" " .. left .. " to go.") or "", FormatNumber(TodayDone())))
+        end
+        self:AfterSets()
+    end
+
+    function f:DoRound()
+        local reps = 0
+        for i = #queue, 1, -1 do reps = reps + self:TakeSet(i) end
+        if db.chatNote and reps > 0 then
+            local left = self:RoundsLeft()
+            Print(string.format("round done: +%d reps.%s Today: %s reps.", reps,
+                left > 0 and (" " .. left .. (left == 1 and " round" or " rounds") .. " to go.") or " Workout finished!",
+                FormatNumber(TodayDone())))
+        end
+        self:AfterSets()
+    end
+
+    -- X: close for now. What's left goes back to the skipped workouts, not
+    -- counted as skipped (that only happens if you skip or clear them).
+    function f:CloseList()
+        local n = #queue
+        while #queue > 0 do
+            local e = table.remove(queue, 1)
+            MergeInto(pile, e.kind, e.reps, e.events, e.reason, e.counted or 0)
+        end
+        self.workout = false
+        self.howOpen = {}
+        self:Hide()
+        if n > 0 then
+            Print("closed. " .. PileSummary() .. " waiting for later: Start skipped workouts in the minimap window, or /fitness skipped.")
+        end
+        if UpdateMinimapButton then UpdateMinimapButton() end
+        if RefreshOptions then RefreshOptions() end
     end
 
     -- Two or more waiting: the workout list. It stays a list until it's empty,
@@ -1341,7 +1482,7 @@ local function StartSkipped()
     local n, reps = #pile, PileReps()
     while #pile > 0 do
         local e = table.remove(pile, 1)
-        MergeInto(queue, e.kind, e.reps, e.events, e.reason, e.reps)
+        MergeInto(queue, e.kind, e.reps, e.events, e.reason, e.counted or e.reps)
     end
     ShowNext()
     -- Always the workout list, even for one exercise. (Hidden in combat: it
@@ -1355,10 +1496,16 @@ local function StartSkipped()
     return true
 end
 
--- Forgets the skipped pile. Those reps stay counted as skipped.
+-- Forgets the skipped pile. Those reps stay (or now are) counted as skipped.
 local function ClearSkipped()
     local n = #pile
-    for i = n, 1, -1 do pile[i] = nil end
+    for i = n, 1, -1 do
+        local e = pile[i]
+        -- Closed for later (not yet counted): letting them go counts them now.
+        local fresh = e.reps - (e.counted or e.reps)
+        if fresh > 0 then Record(e.kind, fresh, false) end
+        pile[i] = nil
+    end
     if UpdateMinimapButton then UpdateMinimapButton() end
     if RefreshOptions then RefreshOptions() end
     return n

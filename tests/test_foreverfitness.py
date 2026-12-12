@@ -795,6 +795,55 @@ check("off: no reminder", sum("reminder:" in l for l in chat(g10)) == 1)
 all_errors += errors(g10)
 
 # ---------------------------------------------------------------------------
+# 14. Big workouts in sets and rounds; X closes for later.
+lua11, g11 = session()
+db11, cdb11 = g11.ForeverFitnessDB, g11.ForeverFitnessCharDB
+for q in range(200, 207):  # 7 quests: 70 squats
+    g11.Fire("QUEST_TURNED_IN", q, 0, 0)
+g11.Tick(2)
+c11 = card(g11)
+check("70 squats: single card offers a Set button", card_title(g11) == "70 SQUATS"
+      and c11.setButton.IsShown(c11.setButton) and "7 sets of 10" in c11.reason._text)
+g11.Click(c11.setButton)
+g11.Tick(2)
+check("one set: 10 counted, 60 left on the card", db11.totals.quest.done == 10 and card_title(g11) == "60 SQUATS"
+      and any("+10 squats. 60 to go." in l for l in chat(g11)))
+g11.RunSlash("/fitness test death")
+g11.Tick(2)
+check("10 dead bugs: no Set button on that row (one set)", not c11.rows[2].set.IsShown(c11.rows[2].set)
+      and c11.rows[1].set.IsShown(c11.rows[1].set))
+check("workout list: rounds to go", c11.roundButton.IsShown(c11.roundButton) and c11.listHint._text == "6 rounds to go")
+g11.Click(c11.roundButton)
+g11.Tick(2)
+check("round done: one set of each, dead bugs finished", db11.totals.quest.done == 20 and db11.totals.death.done == 10
+      and len(lua_list(cdb11.queue)) == 1 and cdb11.queue[1].reps == 50
+      and any("round done: +20 reps. 5 rounds to go." in l for l in chat(g11)))
+g11.Click(c11.rows[1].set)
+g11.Tick(2)
+check("row Set: 40 left", cdb11.queue[1].reps == 40)
+g11.Click(c11.closeButton)
+g11.Tick(2)
+check("X closes: window gone, the rest waits in skipped workouts, not counted as skipped",
+      not card_shown(g11) and len(lua_list(cdb11.queue)) == 0 and cdb11.skipped[1].reps == 40
+      and db11.totals.quest.skipped == 0 and any("closed." in l for l in chat(g11)))
+g11.RunSlash("/fitness skipped")
+g11.Tick(2)
+check("back later: Start skipped workouts brings them back", card_shown(g11) and cdb11.queue[1].reps == 40)
+g11.Click(c11.allDoneButton)
+check("all done after closing: 70 squats in all, none skipped",
+      db11.totals.quest.done == 70 and db11.totals.quest.skipped == 0)
+for q in range(300, 302):
+    g11.Fire("QUEST_TURNED_IN", q, 0, 0)
+g11.Tick(2)
+g11.RunSlash("/fitness test death")
+g11.Tick(2)
+g11.Click(c11.closeButton)
+g11.RunSlash("/fitness clear skipped")
+check("clearing closed-for-later workouts counts them as skipped then",
+      db11.totals.quest.skipped == 20 and db11.totals.death.skipped == 10)
+all_errors += errors(g11)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)
