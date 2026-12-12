@@ -879,6 +879,16 @@ check("export: one line, FF1 ... #check, no pipes", exA.startswith("FF1;") and "
       and "\n" not in exA)
 check("export is short", len(exA) < 200)
 check("export window shows the length", "characters" in gA.ForeverFitnessShare.status._text)
+check("nothing skipped: no warning", "won't be in this export" not in gA.ForeverFitnessShare.help._text)
+gA.RunSlash("/fitness test flight")
+gA.Tick(2)
+answer(gA, False)  # skipped
+export_text(gA)
+check("skipped workouts: export warns they aren't included",
+      "your 1 skipped workout (10 reps) won't be in this export" in gA.ForeverFitnessShare.help._text)
+gA.RunSlash("/fitness import")
+check("import tab: no skipped warning", "won't be in this export" not in gA.ForeverFitnessShare.help._text)
+gA.RunSlash("/fitness clear skipped")
 
 gB.RunSlash("/fitness test eat")
 gB.Tick(2)

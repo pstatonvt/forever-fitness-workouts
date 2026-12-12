@@ -1196,7 +1196,7 @@ function Sync.CreateWindow()
     f.help:SetWordWrap(true)
 
     local box = CreateFrame("Frame", nil, f)
-    box:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -118)
+    box:SetPoint("TOPLEFT", f.help, "BOTTOMLEFT", 0, -10)
     box:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 48)
     AddBackdrop(box, WIDGET_BG, WIDGET_BORDER)
     local scroll = CreateFrame("ScrollFrame", "ForeverFitnessShareScroll", box, "UIPanelScrollFrameTemplate")
@@ -1262,8 +1262,21 @@ function Sync.Open(mode)
     if not Sync.window then Sync.window = Sync.CreateWindow() end
     local f = Sync.window
     f.mode = mode == "import" and "import" or "export"
-    f.help:SetText(SHARE_HELP[f.mode])
+    local help = SHARE_HELP[f.mode]
+    -- Skipped and waiting workouts stay on this computer: say so up front.
+    local waiting = #pile + #queue
+    if f.mode == "export" and waiting > 0 then
+        local reps = 0
+        for _, e in ipairs(pile) do reps = reps + e.reps end
+        for _, e in ipairs(queue) do reps = reps + e.reps end
+        help = help .. "\n|cffffb000Heads up: your " .. waiting .. (waiting == 1 and " skipped workout (" or " skipped workouts (") ..
+            FormatNumber(reps) .. " reps) won't be in this export. They stay on this computer, so do them here first " ..
+            "if you want them done.|r"
+    end
+    f.help:SetText(help)
     f.status:SetText("")
+    -- Room for the text above the box, however many lines it takes.
+    f:SetHeight(76 + math.max(32, math.ceil(f.help:GetStringHeight() or 32)) + 10 + 176 + 48)
     local on, off = f.exportTab, f.importTab
     if f.mode == "import" then on, off = off, on end
     on.restColor = ACCENT
