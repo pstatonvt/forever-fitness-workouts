@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |cffff7d0aForever Fitness|r
 ## Notes: Real exercise for in-game moments: push-ups when you eat, crunches on flights, squats for quests, bird dogs after dungeons, dead bugs when you die. Type /fitness.
-## Version: 1.2.1
+## Version: 1.2.2
 ## IconTexture: Interface\AddOns\ForeverFitness\media\icon
 ## SavedVariables: ForeverFitnessDB
 ## SavedVariablesPerCharacter: ForeverFitnessCharDB

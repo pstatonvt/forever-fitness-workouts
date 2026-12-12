@@ -641,6 +641,86 @@ check("Reset position button: back to the top middle", g6.ForeverFitnessDB.promp
 all_errors += errors(g6)
 
 # ---------------------------------------------------------------------------
+# 12. A full party for 30+ minutes: leaving the dungeon or the group counts.
+lua7, g7 = session()
+db7, cdb7 = g7.ForeverFitnessDB, g7.ForeverFitnessCharDB
+db7.holdInDungeons = False
+g7.JoinGroup(5)
+g7.Zone("The Deadmines", "party", 36)
+g7.Tick(40)
+g7.Tick(1860, 1)  # 31 minutes with a full party, VanCleef never seen
+check("full-party minutes add up", cdb7.run.groupSecs >= 1800)
+g7.Zone(None, "none", None)
+g7.Tick(40)
+check("last boss unseen, 31 min in a full party, left: bird dogs",
+      card_title(g7) == "10 BIRD DOGS" and "The Deadmines" in card(g7).reason._text)
+answer(g7)
+g7.Zone("The Deadmines", "party", 36)  # forgot something, straight back in
+check("back in right after: same run, already counted", cdb7.run.done is True)
+g7.Tick(600, 1)
+g7.Zone(None, "none", None)
+g7.Tick(40)
+check("leaving again: no second bird dogs", not card_shown(g7) and db7.totals.dungeon.done == 10)
+
+g7.Zone("Shadowfang Keep", "party", 33)
+g7.Tick(40)
+g7.Tick(1830, 1)
+g7.LeaveGroup()
+g7.Tick(40)
+check("left the group inside after 30 min: bird dogs", card_title(g7) == "10 BIRD DOGS"
+      and cdb7.run is None and any("left the group after 30 minutes in Shadowfang Keep" in l for l in chat(g7)))
+answer(g7)
+g7.Zone(None, "none", None)
+g7.Tick(40)
+check("then leaving the dungeon: nothing more", not card_shown(g7) and db7.totals.dungeon.done == 20)
+
+g7.JoinGroup(4)
+g7.Zone("Razorfen Kraul", "party", 47)
+g7.Tick(40)
+g7.Tick(2400, 1)  # 40 minutes, only 4 in the group
+g7.Zone(None, "none", None)
+g7.Tick(40)
+check("party of 4 doesn't count toward the group rule", not card_shown(g7) and cdb7.run.leftAt is not None)
+lua7.execute("NOW = NOW + 2 * 3600")
+g7.Zone("Elwynn Forest", "none", None)
+g7.Tick(40)
+
+g7.JoinGroup(5)
+g7.Zone("Gnomeregan", "party", 90)
+g7.Tick(40)
+g7.Tick(1200, 1)  # 20 minutes
+g7.LeaveGroup()
+g7.Tick(40)
+check("left the group after 20 min: not yet", not card_shown(g7) and cdb7.run is not None)
+g7.JoinGroup(5)
+g7.Tick(40)
+saved = g7.SaveVariables()
+all_errors += errors(g7)
+lua8, g8 = session(saved)
+lua8.execute('INST = { name = "Gnomeregan", kind = "party", id = 90 }; GROUP.size = 5')
+g8.Fire("PLAYER_ENTERING_WORLD", False, True)
+check("full-party minutes survive a reload", g8.ForeverFitnessCharDB.run.groupSecs >= 1200)
+g8.Tick(700, 1)
+g8.Zone(None, "none", None)
+g8.Tick(40)
+check("20 + 11 minutes across a reload: bird dogs", card_title(g8) == "10 BIRD DOGS")
+answer(g8)
+all_errors += errors(g8)
+
+# Holding prompts in dungeons: leaving the group inside saves it to the pile.
+lua9, g9 = session()
+g9.JoinGroup(5)
+g9.Zone("Zephras Depths", "party", 9001)
+g9.Tick(40)
+g9.Tick(1830, 1)
+g9.LeaveGroup()
+g9.Tick(40)
+pile9 = lua_list(g9.ForeverFitnessCharDB.skipped)
+check("held in dungeons: finished run goes to skipped workouts", not card_shown(g9)
+      and any(e.kind == "dungeon" for e in pile9))
+all_errors += errors(g9)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)

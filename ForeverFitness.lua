@@ -239,7 +239,16 @@ local function SanitizeCharDB(c)
             bosses = IsNumber(r.bosses) and math.max(0, math.floor(r.bosses)) or 0,
             finalBoss = type(r.finalBoss) == "string" and r.finalBoss:sub(1, 80) or nil,
             leftAt = IsNumber(r.leftAt) and r.leftAt or nil,
+            groupSecs = IsNumber(r.groupSecs) and math.max(0, r.groupSecs) or 0,
+            done = r.done == true or nil,
         }
+    end
+    local l = c.lastRun
+    if type(l) ~= "table" or not IsNumber(l.at) then
+        c.lastRun = nil
+    else
+        c.lastRun = { at = l.at, id = IsNumber(l.id) and l.id or nil,
+            name = type(l.name) == "string" and l.name:sub(1, 80) or nil }
     end
 end
 
@@ -406,6 +415,19 @@ local function InstanceNow()
         end
     end
     return nil, "none", nil
+end
+
+-- People in your group, you included; 0 when you're on your own.
+local function PartySize()
+    if GetNumGroupMembers then
+        local ok, n = pcall(GetNumGroupMembers)
+        if ok and IsNumber(n) and not IsSecret(n) then return n end
+    end
+    if GetNumPartyMembers then -- older clients count the others only
+        local ok, n = pcall(GetNumPartyMembers)
+        if ok and IsNumber(n) and not IsSecret(n) then return n > 0 and n + 1 or 0 end
+    end
+    return 0
 end
 
 local function QuestTitle(questID)
@@ -1457,12 +1479,18 @@ end
 --    Leaving before that (repairs, a hearth) keeps the run open for an hour.
 --  * Other dungeons (Forever's own) and raids: leave alive after killing a boss
 --    or spending dungeonMinutes inside.
+--  * Any dungeon, as a backstop: GROUP_MINUTES inside with a full party of 5,
+--    then leaving the dungeon or the group counts, last boss seen or not.
+--    Coming back to the same dungeon soon after doesn't count it twice.
 -- Leaving as a ghost (corpse run) keeps the run going.
 -- The combat log is off limits on this client, so a last-boss kill is seen in
 -- two ways: the boss-fight event, or the boss's corpse on any unit we can read
 -- (target, mouseover, focus, boss frames, party targets, nameplates).
 local RUN_STALE = 12 * 3600
 local RUN_RESUME = 3600 -- a run left before its last boss stays open this long
+local GROUP_SIZE = 5
+local GROUP_MINUTES = 30
+local REENTER_GRACE = 15 * 60 -- back in the dungeon you just finished: same run
 
 local FINAL_BOSSES = { -- by instance (map) ID
     [389] = { "Taragaman the Hungerer", "Bazzalan" },           -- Ragefire Chasm
@@ -1513,7 +1541,14 @@ local function RunMinutes(run)
     return math.max(0, (now - run.enteredAt) / 60)
 end
 
+-- Long enough inside with a full party.
+local function GroupDone(run)
+    return run.kind == "party" and (run.groupSecs or 0) >= GROUP_MINUTES * 60
+end
+
 local function RunCounts(run)
+    if run.done then return false end -- counted already, before a quick trip out
+    if GroupDone(run) then return true end
     if FinalBosses(run) then return run.finalBoss ~= nil end
     return run.bosses > 0 or RunMinutes(run) >= db.dungeonMinutes
 end
@@ -1562,9 +1597,14 @@ end
 
 local function FinishRun(run)
     charDB.run = nil
-    if not RunCounts(run) then return end
+    if not RunCounts(run) then return false end
+    local wall = WallClock()
+    if wall and run.kind == "party" then
+        charDB.lastRun = { id = run.id, name = run.name, at = wall }
+    end
     local word = run.kind == "raid" and "Raid" or "Dungeon"
     Fire("dungeon", word .. " finished: " .. run.name, "%d dungeons finished.", true)
+    return true
 end
 
 local function CheckInstance()
@@ -1585,13 +1625,17 @@ local function CheckInstance()
         end
         if run and not DeadOrGhost() then FinishRun(run) end
         if wall then
-            charDB.run = { id = id, name = name or "the dungeon", kind = kind, enteredAt = wall, bosses = 0 }
+            local last = charDB.lastRun
+            local again = kind == "party" and last and wall - last.at < REENTER_GRACE and
+                (last.id == nil or id == nil or last.id == id) and last.name == (name or "the dungeon")
+            charDB.run = { id = id, name = name or "the dungeon", kind = kind, enteredAt = wall, bosses = 0,
+                groupSecs = 0, done = again or nil }
         end
     elseif run then
         if DeadOrGhost() then return end -- released: the run goes on
         if run.leftAt then return end -- already out, waiting for you to come back
         local finals = FinalBosses(run)
-        if finals and not run.finalBoss then
+        if finals and not run.finalBoss and not GroupDone(run) and not run.done then
             -- Out before the last boss: maybe just repairs. Keep the run open.
             run.leftAt = wall or 0
             if RunMinutes(run) >= 2 and db.exercises.dungeon.on and not charDB.paused then
@@ -1607,6 +1651,30 @@ local function CheckInstance()
     end
 end
 
+-- Minutes in a full party add up while you're in the run (not while logged
+-- out or outside on a repair trip).
+local lastGroupTick
+local function TickGroup()
+    local t = Now()
+    local dt = lastGroupTick and (t - lastGroupTick) or 0
+    lastGroupTick = t
+    local run = charDB.run
+    if not run or run.leftAt or run.kind ~= "party" or run.done then return end
+    if dt <= 0 or dt > 5 then return end
+    if PartySize() >= GROUP_SIZE then run.groupSecs = (run.groupSecs or 0) + dt end
+end
+
+-- You left the group (or it broke up) inside the run: done, if it was long enough.
+local function CheckGroupLeft()
+    local run = charDB.run
+    if not run or run.leftAt or run.kind ~= "party" or run.done then return end
+    if PartySize() > 0 or not GroupDone(run) then return end
+    if FinishRun(run) and db.exercises.dungeon.on and not charDB.paused then
+        Print("left the group after " .. math.floor(run.groupSecs / 60) .. " minutes in " .. run.name ..
+            ": counts as finished.")
+    end
+end
+
 local function OnBossKilled(name)
     if not charDB.run then return end
     charDB.run.bosses = charDB.run.bosses + 1
@@ -1615,6 +1683,7 @@ end
 
 -- Polling: food buffs and the taxi, twice a second ----------------------------
 local function Poll()
+    TickGroup()
     if charDB.run and not charDB.run.finalBoss and not charDB.run.leftAt then ScanForFinalBoss() end
     local eating = IsEating()
     if eating ~= nil then
@@ -2058,7 +2127,7 @@ local function CreateOptions()
     Track(eatCd)
     local minutes = CreateSlider(f, "Other dungeons count after", 1, 60, 1, function(v) return v .. " min" end,
         function() return db.dungeonMinutes end, function(v) db.dungeonMinutes = v end,
-        "Classic dungeons count as finished when their last boss dies (any wing's last boss for Scarlet Monastery, Dire Maul and the like). Bird dogs come when you leave.\n\nDungeons the addon doesn't know (and raids) count when you leave alive after killing a boss or staying at least this long.\n\nDying and running back in, or popping out for repairs, doesn't end the run.")
+        "Classic dungeons count as finished when their last boss dies (any wing's last boss for Scarlet Monastery, Dire Maul and the like). Bird dogs come when you leave.\n\nAny dungeon also counts after 30 minutes inside with a full group of 5, when you leave the dungeon or the group, even if the last boss went unseen.\n\nDungeons the addon doesn't know (and raids) count when you leave alive after killing a boss or staying at least this long.\n\nDying and running back in, or popping out for repairs, doesn't end the run.")
     minutes:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -554)
     minutes:SetWidth(250)
     Track(minutes)
@@ -2539,7 +2608,8 @@ local function Initialize()
         TryRegister("CHAT_MSG_SYSTEM")
     end
     for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_DEAD", "PLAYER_ALIVE",
-        "PLAYER_UNGHOST", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "ENCOUNTER_END", "BOSS_KILL" }) do
+        "PLAYER_UNGHOST", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "ENCOUNTER_END", "BOSS_KILL",
+        "GROUP_ROSTER_UPDATE" }) do
         TryRegister(e)
     end
     Safe(RegisterSettingsPage)
@@ -2584,6 +2654,14 @@ local handlers = {
         UpdateHold()
     end,
     PLAYER_DEAD = function() OnDied() end,
+    GROUP_ROSTER_UPDATE = function()
+        -- Wait a moment: the roster can read empty for an instant while it changes.
+        if C_Timer and C_Timer.After then
+            C_Timer.After(2, function() Safe(CheckGroupLeft) end)
+        else
+            CheckGroupLeft()
+        end
+    end,
     PLAYER_ALIVE = function() CheckInstance() end,
     PLAYER_UNGHOST = function() CheckInstance() end,
     QUEST_TURNED_IN = function(questID) OnQuestTurnedIn(questID) end,
