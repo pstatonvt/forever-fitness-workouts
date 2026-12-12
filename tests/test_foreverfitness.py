@@ -183,6 +183,7 @@ check("dead bugs counted", db.totals.death.done == 10)
 # ---------------------------------------------------------------------------
 # 6. Dungeons: bird dogs on leaving after a boss or enough time; corpse runs don't end it.
 cdb = g.ForeverFitnessCharDB
+db.holdInDungeons = False  # the finish rules, with the prompt popping up directly (section 13: the summary)
 g.Zone("The Deadmines", "party", 36)
 check("run started", cdb.run is not None and cdb.run.name == "The Deadmines")
 g.Tick(600)  # 1 minute
@@ -512,13 +513,26 @@ g.Tick(40)
 check("in a dungeon: no popup, saved to the pile", not card_shown(g)
       and pile(g) == {"flight": (10, 10), "quest": (10, 10), "death": (10, 10)})
 check("dungeon note said once", sum("in a dungeon" in line for line in chat(g)) == 1)
+t = g.ForeverFitnessToast
+check("each one shows an 'added to your queue' notice", t is not None and t.IsShown(t)
+      and t.text._text == "Added 10 dead bugs to your queue")
+g.Tick(60)
+check("the notice fades by itself", not t.IsShown(t))
 g.Revive()
 g.Fire("ENCOUNTER_END", 3, "Edwin VanCleef", 1, 5, 1)
 g.Zone(None, "none", None)
 g.Tick(40)
-check("leaving: bird dogs still pop up", card_title(g) == "10 BIRD DOGS")
-check("leaving: says what's saved", any("out of the dungeon: 3 exercises, 30 reps" in line for line in chat(g)))
-answer(g)
+sm = g.ForeverFitnessSummary
+lines = [sm.lines[i]._text for i in range(1, 7)]
+check("leaving: summary instead of a bird dogs popup", not card_shown(g) and sm.IsShown(sm)
+      and sm.title._text == "DUNGEON FINISHED" and "The Deadmines" in sm.subtitle._text)
+check("summary lists what was added during the run, bird dogs too",
+      any("10 squats" in l for l in lines) and any("10 dead bugs" in l for l in lines)
+      and any("10 bird dogs" in l for l in lines) and not any("crunches" in l for l in lines))
+check("summary mentions what was waiting from before", any("Plus 10 reps waiting from before" in l for l in lines))
+g.Click(sm.laterButton)
+check("Later: kept for later, said in chat", not sm.IsShown(sm) and "dungeon" in pile(g)
+      and any("saved for later: 4 exercises, 40 reps" in line for line in chat(g)))
 
 db.holdInDungeons = False
 g.Zone("The Deadmines", "party", 36)
@@ -536,7 +550,7 @@ all_errors += errors(g)
 lua4, g4 = session(saved)
 g4.Fire("PLAYER_ENTERING_WORLD", True, False)
 g4.Tick(80)
-check("pile survives logout", pile(g4) == {"flight": (10, 10), "quest": (10, 10), "death": (10, 10)})
+check("pile survives logout", pile(g4) == {"flight": (10, 10), "quest": (10, 10), "death": (10, 10), "dungeon": (10, 10)})
 check("login reminds you of the pile", any("in your skipped workouts" in line for line in chat(g4)))
 g4.RunSlash("/fitness skipped")
 g4.Tick(2)
@@ -719,6 +733,66 @@ pile9 = lua_list(g9.ForeverFitnessCharDB.skipped)
 check("held in dungeons: finished run goes to skipped workouts", not card_shown(g9)
       and any(e.kind == "dungeon" for e in pile9))
 all_errors += errors(g9)
+
+# ---------------------------------------------------------------------------
+# 13. The dungeon summary's Start button, and the hourly reminder.
+lua10, g10 = session()
+db10, cdb10 = g10.ForeverFitnessDB, g10.ForeverFitnessCharDB
+g10.JoinGroup(5)
+g10.Zone("Zephras Depths", "party", 9001)
+g10.Tick(40)
+g10.Fire("QUEST_TURNED_IN", 100, 0, 0)
+g10.Fire("QUEST_TURNED_IN", 101, 0, 0)
+g10.Tick(5)
+check("two turn-ins inside: one line, 2 times", len(lua_list(cdb10.runAdded)) == 1 and cdb10.runAdded[1].events == 2)
+g10.Tick(1830, 1)
+g10.LeaveGroup()
+g10.Tick(40)
+sm10 = g10.ForeverFitnessSummary
+check("left the group after 30 min: summary right away", sm10 is not None and sm10.IsShown(sm10)
+      and any("20 squats" in (sm10.lines[i]._text or "") and "2 times" in (sm10.lines[i]._text or "") for i in range(1, 7)))
+g10.Click(sm10.startButton)
+g10.Tick(2)
+check("Start workout: the whole queue opens", card_shown(g10) and not g10.ForeverFitnessCharDB.skipped[1]
+      and len(lua_list(g10.ForeverFitnessPrompt.rows)) >= 2)
+g10.Click(g10.ForeverFitnessPrompt.allDoneButton)
+g10.Zone(None, "none", None)
+g10.Tick(40)
+check("then leaving: no second summary", not sm10.IsShown(sm10))
+
+# Reminder: nothing waiting, nothing said.
+g10.Tick(3700, 1)
+check("nothing waiting: no reminder", not any("reminder:" in l for l in chat(g10)))
+g10.RunSlash("/fitness test eat")
+g10.Tick(2)
+answer(g10, False)  # skipped: in the queue for later
+t10 = g10.ForeverFitnessToast
+waited = 0
+while not (t10 is not None and t10.IsShown(t10)) and waited < 3700:
+    g10.Tick(10, 1)
+    waited += 10
+    t10 = g10.ForeverFitnessToast
+check("reminder comes within the hour, not right away", 0 < waited <= 3610)
+check("an hour later: reminder notice and chat line", t10.IsShown(t10) and "1 workout waiting" in t10.text._text
+      and sum("reminder:" in l for l in chat(g10)) == 1)
+g10.Click(t10)
+g10.Tick(2)
+check("clicking the reminder starts the workout", card_shown(g10) and not t10.IsShown(t10))
+g10.Click(g10.ForeverFitnessPrompt.allDoneButton)
+g10.RunSlash("/fitness test eat")
+g10.Tick(2)
+answer(g10, False)
+g10.Zone("The Deadmines", "party", 36)
+g10.Tick(40)
+g10.Tick(3610, 1)
+check("no reminder inside a dungeon", sum("reminder:" in l for l in chat(g10)) == 1)
+g10.RunSlash("/fitness reminder")
+check("/fitness reminder turns it off", db10.hourlyReminder is False)
+g10.Zone(None, "none", None)
+g10.Tick(40)
+g10.Tick(3610, 1)
+check("off: no reminder", sum("reminder:" in l for l in chat(g10)) == 1)
+all_errors += errors(g10)
 
 # ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)

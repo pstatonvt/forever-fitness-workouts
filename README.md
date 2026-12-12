@@ -17,7 +17,8 @@ Real exercise for in-game moments, made for **WoW Forever**. In game the addon i
 - **A prompt card** with the exercise and why it appeared. A softly pulsing **HOW TO** arrow opens full instructions when you want them; the card grows to fit, so nothing is cut off. Click **Done** when you've done them, or **Skip** to save them for later.
 - **Workouts build themselves.** When several things happen at once (a fight, then a quest turn-in, then a death), they collect into one workout list. Check each exercise off (or skip it) in any order, or use **All done** / **Skip all**. Repeats add up: three quests at once is one row of 30 squats.
 - **Skipped workouts, done in one go.** Skipping doesn't throw an exercise away: it goes to your skipped workouts, and repeats add up. When you're ready, open the window from the minimap button and click **Start skipped workouts** (or type `/fitness skipped`) to get everything as one workout. Anything you do later moves from skipped to done in your totals. The minimap button shows how many are waiting.
-- **Quiet in dungeons.** Inside dungeons, raids and battlegrounds, prompts don't pop up mid-pull; they go straight to your skipped workouts. When you leave, a chat line tells you what's saved. You can turn this off in the options.
+- **Quiet in dungeons.** Inside dungeons, raids and battlegrounds, prompts don't pop up mid-pull. A small notice that fades by itself says what was added to your queue. When the dungeon is finished, a summary lists everything added during the run (bird dogs included) with a **Start workout** button. You can turn this off in the options.
+- **Hourly reminder.** If workouts are still waiting in your queue, a small notice reminds you once an hour (not mid-dungeon or mid-fight). Click it to start. Turn it off in the options or with `/fitness reminder`.
 - **Nothing gets lost.** Exercises still waiting survive a `/reload` or logout and come back when you log in.
 - **Waits for combat to end.** Nothing pops up mid-fight; everything that came up during the fight is waiting afterwards.
 - **Today, this week and lifetime** totals for every exercise, and your lifetime reps since you started. Hover any number for this character's totals and your skips.
@@ -40,6 +41,7 @@ Real exercise for in-game moments, made for **WoW Forever**. In game the addon i
 - `/fitness clear`: drop every waiting prompt
 - `/fitness clear skipped`: let your skipped workouts go (they stay counted as skipped)
 - `/fitness minimap`: show or hide the minimap button
+- `/fitness reminder`: turn the hourly reminder on or off
 - `/fitness reset`: reset window and prompt positions
 - Minimap button: left-click for options, right-click to pause, drag to move it.
 

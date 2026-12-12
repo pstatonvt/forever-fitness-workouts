@@ -95,9 +95,11 @@ local DEFAULTS = {
     showMinimap = true,
     minimapAngle = 200,
     holdInDungeons = true, -- inside dungeons, raids and battlegrounds, prompts go to the skipped pile
+    hourlyReminder = true, -- once an hour, a reminder when workouts are waiting
     activityView = "week", -- "week" bars or the "year" calendar in the window
 }
-local BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons" }
+local BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons",
+    "hourlyReminder" }
 local LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 } }
 local REPS_MIN, REPS_MAX, REPS_DEFAULT = 1, 100, 10
 local QUEUE_MAX_REPS = 500
@@ -227,6 +229,7 @@ local function SanitizeCharDB(c)
     c.totals = SanitizeTotals(c.totals)
     c.queue = SanitizeQueue(c.queue)
     c.skipped = SanitizeQueue(c.skipped)
+    c.runAdded = SanitizeQueue(c.runAdded) -- saved during this dungeon run, for the summary
     local r = c.run
     if type(r) ~= "table" or not IsNumber(r.enteredAt) or type(r.kind) ~= "string" then
         c.run = nil
@@ -417,8 +420,11 @@ local function InstanceNow()
     return nil, "none", nil
 end
 
+-- The full-party rule for dungeons: its numbers and functions.
+local Group = { SIZE = 5, MINUTES = 30, REENTER_GRACE = 15 * 60 }
+
 -- People in your group, you included; 0 when you're on your own.
-local function PartySize()
+function Group.Size()
     if GetNumGroupMembers then
         local ok, n = pcall(GetNumGroupMembers)
         if ok and IsNumber(n) and not IsSecret(n) then return n end
@@ -1372,6 +1378,178 @@ SetCardMoving = function(on)
 end
 
 -------------------------------------------------------------------------------
+-- Notices: a small pop-up that fades by itself, and the run summary
+-------------------------------------------------------------------------------
+local Notice = { HOLD = 3.5, FADE = 1 } -- the toast, summary, pending summary and their functions
+
+function Notice.CreateToast()
+    local f = CreateFrame("Button", "ForeverFitnessToast", UIParent)
+    f:SetSize(320, 40)
+    f:SetFrameStrata("HIGH")
+    f:SetClampedToScreen(true)
+    f:Hide()
+    AddBackdrop(f, PANEL_BG, ACCENT)
+    local stripe = f:CreateTexture(nil, "ARTWORK")
+    stripe:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    stripe:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 1, 1)
+    stripe:SetWidth(4)
+    SetTexColor(stripe, ACCENT)
+    local iconFrame = CreateFrame("Frame", nil, f)
+    iconFrame:SetSize(28, 28)
+    iconFrame:SetPoint("LEFT", f, "LEFT", 12, 0)
+    AddBackdrop(iconFrame, PANEL_BORDER, PANEL_BORDER)
+    f.icon = iconFrame:CreateTexture(nil, "ARTWORK")
+    f.icon:SetPoint("TOPLEFT", iconFrame, "TOPLEFT", 1, -1)
+    f.icon:SetPoint("BOTTOMRIGHT", iconFrame, "BOTTOMRIGHT", -1, 1)
+    f.text = CreateText(f, 12, TEXT_MAIN)
+    f.text:SetPoint("LEFT", iconFrame, "RIGHT", 10, 6)
+    f.text:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+    f.text:SetWordWrap(false)
+    f.sub = CreateText(f, 10, TEXT_DIM)
+    f.sub:SetPoint("TOPLEFT", f.text, "BOTTOMLEFT", 0, -3)
+    f.sub:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+    f.sub:SetWordWrap(false)
+    f:SetScript("OnUpdate", function(self, dt)
+        self.age = (self.age or 0) + dt
+        if self.age >= Notice.HOLD + Notice.FADE then
+            self:Hide()
+        elseif self.age > Notice.HOLD then
+            self:SetAlpha(1 - (self.age - Notice.HOLD) / Notice.FADE)
+        end
+    end)
+    f:SetScript("OnClick", function(self)
+        self:Hide()
+        if self.onClick then Safe(self.onClick) end
+    end)
+    return f
+end
+
+-- Shows a notice where the prompt sits. onClick: what a click does (nil: the
+-- notice ignores the mouse, so it never gets in the way).
+function Notice.Toast(icon, text, sub, onClick, hold)
+    if not Notice.toast then Notice.toast = Notice.CreateToast() end
+    ApplyFramePosition(Notice.toast, "promptPosition", "TOP", 0, -150)
+    SetIcon(Notice.toast.icon, icon)
+    Notice.toast.text:SetText(text)
+    Notice.toast.sub:SetText(sub or "")
+    Notice.toast.onClick = onClick
+    Notice.toast:EnableMouse(onClick ~= nil)
+    Notice.toast.age = Notice.HOLD - (hold or Notice.HOLD)
+    Notice.toast:SetAlpha(1)
+    Notice.toast:Show()
+end
+
+-- "10 push-ups"
+function Notice.Reps(kind, reps)
+    return FormatNumber(reps) .. " " .. RepWord(kind, reps)
+end
+
+
+function Notice.CreateSummary()
+    local f = CreateFrame("Frame", "ForeverFitnessSummary", UIParent)
+    f:SetSize(360, 150)
+    f:SetFrameStrata("HIGH")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    if f.SetDontSavePosition then f:SetDontSavePosition(true) end
+    f:EnableMouse(true)
+    f:Hide()
+    AddBackdrop(f, PANEL_BG, ACCENT)
+    if UISpecialFrames then table.insert(UISpecialFrames, "ForeverFitnessSummary") end
+    local stripe = f:CreateTexture(nil, "ARTWORK")
+    stripe:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    stripe:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 1, 1)
+    stripe:SetWidth(4)
+    SetTexColor(stripe, ACCENT)
+    local iconFrame = CreateFrame("Frame", nil, f)
+    iconFrame:SetSize(40, 40)
+    iconFrame:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -14)
+    AddBackdrop(iconFrame, PANEL_BORDER, PANEL_BORDER)
+    local icon = iconFrame:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", iconFrame, "TOPLEFT", 1, -1)
+    icon:SetPoint("BOTTOMRIGHT", iconFrame, "BOTTOMRIGHT", -1, 1)
+    SetIcon(icon, EXERCISES.dungeon.icon)
+    f.title = CreateText(f, 16, ACCENT, "LEFT", "OUTLINE")
+    f.title:SetPoint("TOPLEFT", iconFrame, "TOPRIGHT", 12, -2)
+    f.subtitle = CreateText(f, 11, TEXT_DIM)
+    f.subtitle:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -5)
+    f.subtitle:SetPoint("RIGHT", f, "RIGHT", -14, 0)
+    f.subtitle:SetWordWrap(false)
+    f.lines = {}
+    for i = 1, #KINDS + 1 do
+        local line = CreateText(f, 12, TEXT_MAIN)
+        line:SetPoint("TOPLEFT", f, "TOPLEFT", 30, -66 - (i - 1) * 18)
+        line:SetPoint("RIGHT", f, "RIGHT", -14, 0)
+        line:SetWordWrap(false)
+        f.lines[i] = line
+    end
+    local start = CreateFlatButton(f, "Start workout", 120, 26)
+    start:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+    StyleGoodButton(start)
+    start.tooltip = "Open your queue and do everything now, as one workout."
+    start:SetScript("OnClick", function()
+        f:Hide()
+        Safe(StartSkipped)
+    end)
+    f.startButton = start
+    local later = CreateFlatButton(f, "Later", 70, 26)
+    later:SetPoint("RIGHT", start, "LEFT", -8, 0)
+    later.tooltip = "Keep them in your queue for later: click the minimap button, or type /fitness skipped."
+    later:SetScript("OnClick", function()
+        f:Hide()
+        Print("saved for later: " .. PileSummary() .. ". Click the minimap button and Start skipped workouts, or type /fitness skipped.")
+    end)
+    f.laterButton = later
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        SaveFramePosition(self, "promptPosition")
+        ApplyFramePosition(self, "promptPosition", "TOP", 0, -150)
+        if card then ApplyFramePosition(card, "promptPosition", "TOP", 0, -150) end
+    end)
+    return f
+end
+
+-- added: { {kind, reps, events}, ... } from this run. Lists them, plus anything
+-- already waiting from before, and offers to start the workout.
+function Notice.Summary(title, subtitle, added)
+    if #pile == 0 then return end
+    if db.hideInCombat and InCombat() then
+        Notice.pending = { title, subtitle, added }
+        return
+    end
+    Notice.pending = nil
+    if not Notice.summary then Notice.summary = Notice.CreateSummary() end
+    local f = Notice.summary
+    ApplyFramePosition(f, "promptPosition", "TOP", 0, -150)
+    f.title:SetText(title)
+    f.subtitle:SetText(subtitle)
+    local n, fromRun = 0, 0
+    for _, kind in ipairs(KINDS) do
+        for _, e in ipairs(added) do
+            if e.kind == kind then
+                n = n + 1
+                fromRun = fromRun + e.reps
+                local c = KIND_COLORS[kind]
+                local times = e.events > 1 and ("  |cff9a9a9e(" .. e.events .. " times)|r") or ""
+                f.lines[n]:SetText(string.format("|cff%02x%02x%02x+|r %s%s",
+                    c[1] * 255, c[2] * 255, c[3] * 255, Notice.Reps(kind, e.reps), times))
+            end
+        end
+    end
+    local before = PileReps() - fromRun
+    if before > 0 then
+        n = n + 1
+        f.lines[n]:SetText("|cff9a9a9ePlus " .. FormatNumber(before) .. " reps waiting from before.|r")
+    end
+    for i = n + 1, #f.lines do f.lines[i]:SetText("") end
+    f:SetHeight(66 + math.max(1, n) * 18 + 50)
+    f:Show()
+    PlayPromptSound()
+end
+
+-------------------------------------------------------------------------------
 -- Triggers
 -------------------------------------------------------------------------------
 local lastFired = {}      -- [kind] = GetTime() of the last prompt
@@ -1409,7 +1587,10 @@ local function Fire(kind, reason, plural, ignoreQuiet)
     if HoldHere() then
         HoldNote()
         heldThisVisit = heldThisVisit + 1
-        AddToPile({ kind = kind, reps = db.exercises[kind].reps, events = 1, reason = reason, counted = 0 })
+        local reps = db.exercises[kind].reps
+        AddToPile({ kind = kind, reps = reps, events = 1, reason = reason, counted = 0 })
+        MergeInto(charDB.runAdded, kind, reps, 1, reason, 0)
+        Notice.Toast(EXERCISES[kind].icon, "Added " .. Notice.Reps(kind, reps) .. " to your queue", reason)
         return true
     end
     Enqueue(kind, reason, plural)
@@ -1422,6 +1603,7 @@ local function UpdateHold()
     local held = HoldHere()
     if held and not wasHeld then
         heldThisVisit = 0
+        if not charDB.run then charDB.runAdded = {} end -- a battleground, or raids that don't count
         if #queue > 0 and not cardMoving then
             HoldNote()
             while #queue > 0 do
@@ -1430,7 +1612,14 @@ local function UpdateHold()
             end
             ShowNext()
         end
+    elseif wasHeld and not held and not charDB.run then
+        -- Out, and the run is over (or there wasn't one): what was saved inside.
+        local added = charDB.runAdded
+        charDB.runAdded = {}
+        heldThisVisit = 0
+        if #added > 0 then Notice.Summary("WORKOUTS SAVED", "Added while you were inside.", added) end
     elseif wasHeld and not held and heldThisVisit > 0 and #pile > 0 then
+        -- Out mid-run (repairs, a corpse run): just a chat line, the run goes on.
         local text = string.format("out of the dungeon: %s saved in your skipped workouts. " ..
             "Ready? Click the minimap button and Start skipped workouts, or type /fitness skipped.", PileSummary())
         if C_Timer and C_Timer.After then
@@ -1479,7 +1668,7 @@ end
 --    Leaving before that (repairs, a hearth) keeps the run open for an hour.
 --  * Other dungeons (Forever's own) and raids: leave alive after killing a boss
 --    or spending dungeonMinutes inside.
---  * Any dungeon, as a backstop: GROUP_MINUTES inside with a full party of 5,
+--  * Any dungeon, as a backstop: Group.MINUTES inside with a full party of 5,
 --    then leaving the dungeon or the group counts, last boss seen or not.
 --    Coming back to the same dungeon soon after doesn't count it twice.
 -- Leaving as a ghost (corpse run) keeps the run going.
@@ -1488,9 +1677,6 @@ end
 -- (target, mouseover, focus, boss frames, party targets, nameplates).
 local RUN_STALE = 12 * 3600
 local RUN_RESUME = 3600 -- a run left before its last boss stays open this long
-local GROUP_SIZE = 5
-local GROUP_MINUTES = 30
-local REENTER_GRACE = 15 * 60 -- back in the dungeon you just finished: same run
 
 local FINAL_BOSSES = { -- by instance (map) ID
     [389] = { "Taragaman the Hungerer", "Bazzalan" },           -- Ragefire Chasm
@@ -1542,13 +1728,13 @@ local function RunMinutes(run)
 end
 
 -- Long enough inside with a full party.
-local function GroupDone(run)
-    return run.kind == "party" and (run.groupSecs or 0) >= GROUP_MINUTES * 60
+function Group.Done(run)
+    return run.kind == "party" and (run.groupSecs or 0) >= Group.MINUTES * 60
 end
 
 local function RunCounts(run)
     if run.done then return false end -- counted already, before a quick trip out
-    if GroupDone(run) then return true end
+    if Group.Done(run) then return true end
     if FinalBosses(run) then return run.finalBoss ~= nil end
     return run.bosses > 0 or RunMinutes(run) >= db.dungeonMinutes
 end
@@ -1603,7 +1789,23 @@ local function FinishRun(run)
         charDB.lastRun = { id = run.id, name = run.name, at = wall }
     end
     local word = run.kind == "raid" and "Raid" or "Dungeon"
-    Fire("dungeon", word .. " finished: " .. run.name, "%d dungeons finished.", true)
+    local reason = word .. " finished: " .. run.name
+    if not db.holdInDungeons then
+        Fire("dungeon", reason, "%d dungeons finished.", true)
+        return true
+    end
+    -- Bird dogs join everything saved during the run, and one summary offers
+    -- the whole workout.
+    if Allowed("dungeon", true) then
+        lastFired.dungeon = Now()
+        local reps = db.exercises.dungeon.reps
+        AddToPile({ kind = "dungeon", reps = reps, events = 1, reason = reason, counted = 0 })
+        MergeInto(charDB.runAdded, "dungeon", reps, 1, reason, 0)
+    end
+    local added = charDB.runAdded
+    charDB.runAdded = {}
+    heldThisVisit = 0
+    if #added > 0 then Notice.Summary(string.upper(word) .. " FINISHED", run.name .. ": added to your queue during the run", added) end
     return true
 end
 
@@ -1626,16 +1828,17 @@ local function CheckInstance()
         if run and not DeadOrGhost() then FinishRun(run) end
         if wall then
             local last = charDB.lastRun
-            local again = kind == "party" and last and wall - last.at < REENTER_GRACE and
+            local again = kind == "party" and last and wall - last.at < Group.REENTER_GRACE and
                 (last.id == nil or id == nil or last.id == id) and last.name == (name or "the dungeon")
             charDB.run = { id = id, name = name or "the dungeon", kind = kind, enteredAt = wall, bosses = 0,
                 groupSecs = 0, done = again or nil }
+            charDB.runAdded = {}
         end
     elseif run then
         if DeadOrGhost() then return end -- released: the run goes on
         if run.leftAt then return end -- already out, waiting for you to come back
         local finals = FinalBosses(run)
-        if finals and not run.finalBoss and not GroupDone(run) and not run.done then
+        if finals and not run.finalBoss and not Group.Done(run) and not run.done then
             -- Out before the last boss: maybe just repairs. Keep the run open.
             run.leftAt = wall or 0
             if RunMinutes(run) >= 2 and db.exercises.dungeon.on and not charDB.paused then
@@ -1653,22 +1856,21 @@ end
 
 -- Minutes in a full party add up while you're in the run (not while logged
 -- out or outside on a repair trip).
-local lastGroupTick
-local function TickGroup()
+function Group.Tick()
     local t = Now()
-    local dt = lastGroupTick and (t - lastGroupTick) or 0
-    lastGroupTick = t
+    local dt = Group.lastTick and (t - Group.lastTick) or 0
+    Group.lastTick = t
     local run = charDB.run
     if not run or run.leftAt or run.kind ~= "party" or run.done then return end
     if dt <= 0 or dt > 5 then return end
-    if PartySize() >= GROUP_SIZE then run.groupSecs = (run.groupSecs or 0) + dt end
+    if Group.Size() >= Group.SIZE then run.groupSecs = (run.groupSecs or 0) + dt end
 end
 
 -- You left the group (or it broke up) inside the run: done, if it was long enough.
-local function CheckGroupLeft()
+function Group.CheckLeft()
     local run = charDB.run
     if not run or run.leftAt or run.kind ~= "party" or run.done then return end
-    if PartySize() > 0 or not GroupDone(run) then return end
+    if Group.Size() > 0 or not Group.Done(run) then return end
     if FinishRun(run) and db.exercises.dungeon.on and not charDB.paused then
         Print("left the group after " .. math.floor(run.groupSecs / 60) .. " minutes in " .. run.name ..
             ": counts as finished.")
@@ -1681,9 +1883,36 @@ local function OnBossKilled(name)
     if PlainString(name) then OnFinalBoss(name) end
 end
 
+-- Once an hour: workouts still waiting? A reminder you can click to start.
+Notice.EVERY = 3600
+function Notice.CheckReminder()
+    local t = Now()
+    if not Notice.nextAt then Notice.nextAt = t + Notice.EVERY end
+    if t < Notice.nextAt then return end
+    if not db.hourlyReminder or charDB.paused or #pile + #queue == 0
+        or (card and card:IsShown()) or (Notice.summary and Notice.summary:IsShown()) then
+        Notice.nextAt = t + Notice.EVERY -- nothing to remind about, or it's already on screen
+        return
+    end
+    if HoldHere() or InCombat() or cardMoving then return end -- as soon as you're out
+    Notice.nextAt = t + Notice.EVERY
+    local first = pile[1] or queue[1]
+    local n = #pile + #queue
+    local reps = PileReps()
+    for _, e in ipairs(queue) do reps = reps + e.reps end
+    Notice.Toast(EXERCISES[first.kind].icon,
+        string.format("%d %s waiting: %s reps", n, n == 1 and "workout" or "workouts", FormatNumber(reps)),
+        "Click to start now, or /fitness skipped later.", function()
+            if #pile > 0 then StartSkipped() else ShowNext() end
+        end, 12)
+    Print("reminder: " .. n .. (n == 1 and " workout is" or " workouts are") ..
+        " waiting in your queue. Click the minimap button and Start skipped workouts, or type /fitness skipped.")
+end
+
 -- Polling: food buffs and the taxi, twice a second ----------------------------
 local function Poll()
-    TickGroup()
+    Group.Tick()
+    Notice.CheckReminder()
     if charDB.run and not charDB.run.finalBoss and not charDB.run.leftAt then ScanForFinalBoss() end
     local eating = IsEating()
     if eating ~= nil then
@@ -2143,7 +2372,9 @@ local function CreateOptions()
         "Show the Forever Fitness button on the minimap.\nYou can also type /fitness minimap.",
         function() UpdateMinimapButton() end)
     DbCheck("Save prompts in dungeons", "holdInDungeons", 316, -598,
-        "Inside dungeons, raids and battlegrounds, prompts don't pop up: they go to your skipped workouts.\nWhen you're out, do them all at once with Start skipped workouts.")
+        "Inside dungeons, raids and battlegrounds, prompts don't pop up: a small notice says what was added to your queue.\nWhen the dungeon's done, a summary lists it all and offers to start the workout.")
+    DbCheck("Hourly reminder", "hourlyReminder", 192, -598,
+        "Once an hour, if workouts are waiting in your queue, a small notice reminds you. Click it to start.")
 
     local move = CreateFlatButton(f, "Move prompt", 104, 22)
     move:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -630)
@@ -2534,6 +2765,7 @@ local function PrintHelp()
     print("  /fitness clear - drop every waiting prompt (not counted)")
     print("  /fitness clear skipped - let your skipped workouts go (they stay counted as skipped)")
     print("  /fitness minimap - show or hide the minimap button")
+    print("  /fitness reminder - turn the hourly reminder on or off")
     print("  /fitness reset - reset window and prompt positions")
 end
 
@@ -2579,6 +2811,10 @@ SlashCmdList.FOREVERFITNESS = function(msg)
         UpdateMinimapButton()
         RefreshOptions()
         Print(db.showMinimap and "minimap button shown." or "minimap button hidden. Type /fitness minimap to bring it back.")
+    elseif cmd == "reminder" or cmd == "reminders" then
+        db.hourlyReminder = not db.hourlyReminder
+        RefreshOptions()
+        Print(db.hourlyReminder and "hourly reminder on." or "hourly reminder off.")
     elseif cmd == "reset" then
         db.optionsPosition, db.promptPosition = nil, nil
         if options then ApplyFramePosition(options, "optionsPosition", "CENTER", 0, 30) end
@@ -2657,9 +2893,9 @@ local handlers = {
     GROUP_ROSTER_UPDATE = function()
         -- Wait a moment: the roster can read empty for an instant while it changes.
         if C_Timer and C_Timer.After then
-            C_Timer.After(2, function() Safe(CheckGroupLeft) end)
+            C_Timer.After(2, function() Safe(Group.CheckLeft) end)
         else
-            CheckGroupLeft()
+            Group.CheckLeft()
         end
     end,
     PLAYER_ALIVE = function() CheckInstance() end,
@@ -2679,6 +2915,10 @@ local handlers = {
         if db.hideInCombat and card and card:IsShown() and not cardMoving then card:Hide() end
     end,
     PLAYER_REGEN_ENABLED = function()
+        if Notice.pending then
+            local p = Notice.pending
+            Notice.Summary(p[1], p[2], p[3])
+        end
         if C_Timer and C_Timer.After then
             C_Timer.After(1, function() Safe(ShowNext) end)
         else
