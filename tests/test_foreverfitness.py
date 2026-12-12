@@ -844,6 +844,94 @@ check("clearing closed-for-later workouts counts them as skipped then",
 all_errors += errors(g11)
 
 # ---------------------------------------------------------------------------
+# 15. Export / import between computers: by date, added together, never twice.
+def stats_all(g):
+    g.RunSlash("/fitness stats")
+    line = [l for l in chat(g) if l.strip().startswith("All:")][-1]
+    return [int(x.replace(",", "")) for x in line.split("All:")[1].split("(")[0].split("/")]
+
+def export_text(g):
+    g.RunSlash("/fitness export")
+    w = g.ForeverFitnessShare
+    return w.edit.GetText(w.edit)
+
+def do_import(g, text):
+    g.RunSlash("/fitness import")
+    w = g.ForeverFitnessShare
+    w.edit.SetText(w.edit, text)
+    g.Click(w.actionButton)
+    return [l for l in chat(g) if "import:" in l][-1]
+
+luaA, gA = session()   # the PC
+luaB, gB = session()   # the laptop
+gB.ForeverFitnessDB.deviceId = "laptop01"
+check("each computer has an ID", gA.ForeverFitnessDB.deviceId != gB.ForeverFitnessDB.deviceId
+      and len(gA.ForeverFitnessDB.deviceId) == 8)
+dA = gA.ForeverFitnessDB
+dA.days["2024-02-29"] = luaA.eval("{ eat = 20, flight = 0, quest = 30, dungeon = 0, death = 10 }")
+dA.days["2000-03-01"] = luaA.eval("{ eat = 0, flight = 5, quest = 0, dungeon = 0, death = 0 }")
+for q in range(400, 404):
+    gA.Fire("QUEST_TURNED_IN", q, 0, 0)
+gA.Tick(2)
+gA.Click(card(gA).doneButton)
+exA = export_text(gA)
+check("export: one line, FF1 ... #check, no pipes", exA.startswith("FF1;") and ";#" in exA and "|" not in exA
+      and "\n" not in exA)
+check("export is short", len(exA) < 200)
+check("export window shows the length", "characters" in gA.ForeverFitnessShare.status._text)
+
+gB.RunSlash("/fitness test eat")
+gB.Tick(2)
+answer(gB)
+before = stats_all(gB)
+msg = do_import(gB, exA)
+after = stats_all(gB)
+# Lifetime totals come from each computer's totals (the two older days were added straight to history).
+check("import adds the other computer: " + msg, "added" in msg and "3 days, 105 reps" in msg and after[2] == before[2] + 40)
+check("same date on both computers adds up", after[0] == 10 + 40)
+imp = gB.ForeverFitnessDB.imported[dA.deviceId]
+check("dates kept exactly (leap day, 2000)", imp.days["2024-02-29"].quest == 30 and imp.days["2000-03-01"].flight == 5)
+check("own history untouched", gB.ForeverFitnessDB.totals.eat.done == 10 and gB.ForeverFitnessDB.days["2024-02-29"] is None)
+
+msg2 = do_import(gB, exA)
+check("same export again: nothing counted twice", "already up to date" in msg2 and stats_all(gB) == after)
+
+luaA.execute("NOW = NOW + 3600")
+gA.RunSlash("/fitness test death")
+gA.Tick(2)
+answer(gA)
+exA2 = export_text(gA)
+msg3 = do_import(gB, exA2)
+check("newer export replaces the old copy", "updated" in msg3 and stats_all(gB)[2] == after[2] + 10)
+msg4 = do_import(gB, exA)
+check("older export after a newer one: ignored", "already up to date" in msg4 and stats_all(gB)[2] == after[2] + 10)
+
+exB = export_text(gB)
+check("laptop's export carries the PC's copy too", exB.count("D=") == 2)
+msg5 = do_import(gA, exB)
+totA = stats_all(gA)
+check("back on the PC: laptop added, PC's own copy ignored (no double count)",
+      "added" in msg5 and totA[2] == 40 + 10 + 10 and not dA.imported[dA.deviceId])
+
+discord = "```\n" + " ".join(exB[i:i + 50] for i in range(0, len(exB), 50)) + "\n```"
+check("pasted with Discord code fences and line breaks: still reads", "already up to date" in do_import(gA, discord))
+check("cut off: refused, nothing changed", "cut off" in do_import(gA, exB[:40] + exB[60:]) and stats_all(gA) == totA)
+check("not an export: refused", "isn't a Forever Fitness export" in do_import(gA, "hello there"))
+tampered = exB.replace("T=", "T=zz", 1)
+check("edited numbers: refused by the check code", "cut off or was changed" in do_import(gA, tampered))
+
+savedA = gA.SaveVariables()
+all_errors += errors(gA) + errors(gB)
+luaC, gC = session(savedA)
+check("imported progress survives a reload", stats_all(gC) == totA)
+gC.RunSlash("/fitness")
+r = gC.FindButton("Reset totals")
+gC.Click(r)
+gC.Click(r)
+check("Reset totals clears imported progress too", stats_all(gC)[2] == 0 and not lua_list(gC.ForeverFitnessDB.imported))
+all_errors += errors(gC)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)
