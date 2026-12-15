@@ -160,6 +160,7 @@ handlers = {
         Baseline()
         CheckInstance()
         UpdateHold()
+        CheckNewDay()
         if isLogin and #pile > 0 and C_Timer and C_Timer.After then
             C_Timer.After(6, function()
                 if #pile == 0 then return end

@@ -37,6 +37,7 @@ function HoldNote()
 end
 
 function Fire(kind, reason, plural, ignoreQuiet)
+    CheckNewDay() -- yesterday's leftovers go first, so a prompt right after midnight isn't swept up with them
     if not Allowed(kind, ignoreQuiet) then return false end
     lastFired[kind] = Now()
     if SnoozeLeft() then
@@ -380,6 +381,7 @@ end
 function Poll()
     Group.Tick()
     CheckSnooze()
+    CheckNewDay()
     Notice.CheckReminder()
     Stretch.Tick()
     if charDB.run and not charDB.run.finalBoss and not charDB.run.leftAt then ScanForFinalBoss() end

@@ -111,12 +111,13 @@ DEFAULTS = {
     hourlyReminder = true, -- once an hour, a reminder when workouts are waiting
     dailyGoal = 100,       -- reps a day to aim for (0 = no goal)
     restAfterGoal = true,  -- once today's goal is met, no more prompts, reminders or stretch breaks today
+    freshStart = true,     -- a new day clears workouts left waiting or skipped from earlier days
     stretchMinutes = 60,   -- a stretch break after this long playing (0 = never)
     cooldownStretch = true, -- after a real workout, offer a cool-down stretch
     activityView = "week", -- "week" bars or the "year" calendar in the window
 }
 BOOLEANS = { "raidsCount", "playSound", "hideInCombat", "chatNote", "showMinimap", "holdInDungeons",
-    "hourlyReminder", "cooldownStretch", "restAfterGoal" }
+    "hourlyReminder", "cooldownStretch", "restAfterGoal", "freshStart" }
 LIMITS = { eatCooldown = { 0, 30 }, dungeonMinutes = { 1, 60 }, dailyGoal = { 0, 1000 }, stretchMinutes = { 0, 180 } }
 REPS_MIN, REPS_MAX, REPS_DEFAULT = 1, 100, 10
 QUEUE_MAX_REPS = 500
@@ -287,6 +288,7 @@ function SanitizeCharDB(c)
     c.skipped = SanitizeQueue(c.skipped)
     c.runAdded = SanitizeQueue(c.runAdded) -- saved during this dungeon run, for the summary
     c.snoozeUntil = IsNumber(c.snoozeUntil) and c.snoozeUntil or nil -- wall-clock time
+    c.listDay = IsDayKey(c.listDay) and c.listDay or nil -- the day the waiting and skipped lists belong to
     local r = c.run
     if type(r) ~= "table" or not IsNumber(r.enteredAt) or type(r.kind) ~= "string" then
         c.run = nil

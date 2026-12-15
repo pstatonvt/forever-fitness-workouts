@@ -1121,6 +1121,55 @@ answer(g14)
 all_errors += errors(g14)
 
 # ---------------------------------------------------------------------------
+# 20. 1.8.0: a new day starts clean.
+lua15, g15 = session()
+db15, cdb15 = g15.ForeverFitnessDB, g15.ForeverFitnessCharDB
+check("fresh start is on by default", db15.freshStart is True and cdb15.listDay == g15.DayKeyNow())
+g15.Fire("PLAYER_LEVEL_UP", 12)
+g15.Tick(2)
+answer(g15, done=False)  # 20 jumping jacks to the skipped pile
+g15.RunSlash("/fitness test eat")
+g15.Tick(2)
+check("one waiting, one skipped", card_shown(g15) and len(lua_list(cdb15.skipped)) == 1)
+skipped_before = db15.totals.eat.skipped
+lua15.execute("NOW = NOW + 3600")
+g15.Tick(2)
+check("same day: nothing cleared", card_shown(g15) and len(lua_list(cdb15.skipped)) == 1)
+g15.EnterCombat()
+lua15.execute("NOW = NOW + 24 * 3600")
+g15.Tick(2)
+check("new day in a fight: waits until it's over", len(lua_list(cdb15.queue)) == 1)
+g15.LeaveCombat()
+g15.Tick(2)
+check("new day: waiting and skipped workouts cleared", len(lua_list(cdb15.queue)) == 0
+      and len(lua_list(cdb15.skipped)) == 0 and not card_shown(g15))
+check("cleared ones count as skipped", db15.totals.eat.skipped == skipped_before + 10)
+check("chat says fresh start", any("fresh start: cleared 2 unfinished workouts (30 reps)" in l for l in chat(g15)))
+check("the day's list is now today", cdb15.listDay == g15.DayKeyNow())
+g15.Fire("QUEST_TURNED_IN", 700, 0, 0)
+g15.Tick(2)
+check("new prompts that day work as normal", card_shown(g15))
+answer(g15, done=False)
+saved15 = g15.SaveVariables()
+all_errors += errors(g15)
+
+# Logging in on a later day clears them too, before anything pops up.
+lua16, g16 = session(saved15 + "\nForeverFitnessCharDB.listDay = '2020-01-01'")
+check("login on a new day: skipped pile cleared", len(lua_list(g16.ForeverFitnessCharDB.skipped)) == 0
+      and not any("in your skipped workouts" in l for l in chat(g16)))
+all_errors += errors(g16)
+
+# Upgrading: no day on record yet, so nothing is cleared.
+lua17, g17 = session(saved15 + "\nForeverFitnessCharDB.listDay = nil")
+check("first login after updating: nothing cleared", len(lua_list(g17.ForeverFitnessCharDB.skipped)) == 1)
+# Setting off: they stay.
+g17.ForeverFitnessDB.freshStart = False
+lua17.execute("NOW = NOW + 24 * 3600")
+g17.Tick(2)
+check("setting off: skipped workouts stay", len(lua_list(g17.ForeverFitnessCharDB.skipped)) == 1)
+all_errors += errors(g17)
+
+# ---------------------------------------------------------------------------
 check("no errors at all", not all_errors)
 for e in all_errors:
     print("  " + e)

@@ -513,6 +513,8 @@ function CreateOptions()
     DbCheck("Rest after daily goal", "restAfterGoal", 16, -330,
         "Once you reach your daily goal, nothing new pops up for the rest of the day: no prompts, no hourly reminder, no stretch breaks. At midnight (your computer's clock) everything starts again as normal; nothing to turn back on.\nTurn this off to keep getting prompts after your goal. Also: /fitness rest.",
         function() if UpdateMinimapButton then UpdateMinimapButton() end end)
+    DbCheck("Fresh start each day", "freshStart", 316, -330,
+        "Each new day starts clean: workouts still waiting or in your skipped pile from earlier days are cleared (they count as skipped).\nTurn this off to keep them until you do them.")
     local snooze = CreateFlatButton(sp, "Snooze 1 hour", 120, 22)
     snooze:SetPoint("TOPLEFT", f, "TOPLEFT", 316, -304)
     snooze.tooltip = "Nothing pops up for an hour: prompts are saved to your skipped workouts (not counted as skipped).\nAlso: /fitness snooze 30, /fitness snooze off, or shift-click the minimap button."

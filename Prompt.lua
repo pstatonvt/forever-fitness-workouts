@@ -614,6 +614,36 @@ function ClearSkipped()
     return n
 end
 
+-- A new day: workouts left waiting or skipped from earlier days are cleared, so
+-- every day starts clean. They count as skipped, the same as clearing them by hand.
+-- Not mid-fight or mid-dungeon: it happens as soon as you're out.
+function CheckNewDay()
+    local today = TodayKey()
+    if not today or charDB.listDay == today then return end
+    if not charDB.listDay then -- first time with this version: nothing is known to be old
+        charDB.listDay = today
+        return
+    end
+    if db.freshStart and #queue + #pile > 0 then
+        if InCombat() or charDB.run or HoldHere() then return end
+        local n, reps = #queue + #pile, PileReps()
+        for _, e in ipairs(queue) do reps = reps + e.reps end
+        for i = #queue, 1, -1 do
+            local e = queue[i]
+            local fresh = e.reps - (e.counted or 0)
+            if fresh > 0 then Record(e.kind, fresh, false) end
+            queue[i] = nil
+        end
+        ClearSkipped()
+        if cardMoving then SetCardMoving(false) else ShowNext() end
+        Print(string.format("new day, fresh start: cleared %d unfinished %s (%s reps) from before today.",
+            n, n == 1 and "workout" or "workouts", FormatNumber(reps)))
+    end
+    charDB.listDay = today
+    if UpdateMinimapButton then UpdateMinimapButton() end
+    if RefreshOptions then RefreshOptions() end
+end
+
 SetCardMoving = function(on)
     if not card then card = CreateCard() end
     cardMoving = on and true or false
